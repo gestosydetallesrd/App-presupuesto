@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1f2128" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#fbf9f6" media="(prefers-color-scheme: light)">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Finanzas">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <title>Mis finanzas</title>
+  <style>
+    /* Claro por defecto; oscuro cuando el teléfono usa modo oscuro. Coral como acento. */
+    :root {
+      --fondo: #fbf9f6; --superficie: #f0ede8; --superficie2: #e4e0da; --texto: #1c1c1e; --suave: #565660;
+      --borde: #8a8a94; --acento: #b33020; --sobre-acento: #fff; --error: #b3261e; --ok: #1d6b34;
+      --sombra: 0 -8px 24px rgba(0,0,0,.18);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --fondo: #1f2128; --superficie: #292c36; --superficie2: #363a47; --texto: #f3f3f5; --suave: #b9bbc6;
+        --borde: #6b6f80; --acento: #ff7a6b; --sobre-acento: #1c1114; --error: #ff9b94; --ok: #7fd8a0;
+        --sombra: 0 -8px 24px rgba(0,0,0,.5);
+      }
+    }
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0; background: var(--fondo); color: var(--texto);
+      font: 18px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+      padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right);
+    }
+    main { max-width: 32rem; margin: 0 auto; padding: calc(12px + env(safe-area-inset-top)) 16px 168px; }
+    h1 { font-size: 1.5rem; margin: 4px 0 16px; line-height: 1.2; }
+    h2 { font-size: 1.15rem; margin: 24px 0 8px; }
+    p { margin: 8px 0; }
+
+    /* Controles */
+    label, legend { display: block; font-weight: 600; margin: 16px 0 6px; }
+    input[type=text], input[type=date], input:not([type]), select {
+      width: 100%; min-height: 52px; padding: 8px 12px; font: inherit; color: inherit;
+      background: var(--superficie); border: 2px solid var(--borde); border-radius: 10px;
+    }
+    input[type=file] { width: 100%; min-height: 48px; font: inherit; color: inherit; }
+    .monto { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+    .monto input { font-size: 1.4rem; }
+    .campo { margin: 0 0 4px; }
+    button {
+      min-height: 48px; min-width: 48px; padding: 8px 16px; font: inherit; font-weight: 600; color: var(--texto);
+      background: var(--superficie2); border: 2px solid transparent; border-radius: 12px; cursor: pointer;
+    }
+    button.primario { background: var(--acento); color: var(--sobre-acento); }
+    button.secundario { background: transparent; border-color: var(--borde); }
+    button.peligro { background: transparent; border-color: var(--error); color: var(--error); }
+    button[disabled] { opacity: .55; cursor: not-allowed; }
+    main > button, form > button, .acciones > button, .bloque-botones > button { display: block; width: 100%; margin-top: 12px; }
+    :focus-visible { outline: 3px solid var(--acento); outline-offset: 2px; }
+
+    /* Encabezado de pantalla */
+    .encabezado { display: flex; flex-wrap: wrap; align-items: center; margin: 0 0 8px -8px; }
+    .encabezado h1 { margin: 0 0 0 8px; flex: 1 1 100%; }
+    .encabezado .atras + h1 { margin-top: 0; }
+    .atras { background: transparent; display: inline-flex; align-items: center; gap: 4px; padding: 8px; }
+    svg.ico { width: 24px; height: 24px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+    /* Tarjetas y textos */
+    .tarjeta { background: var(--superficie); padding: 14px 16px; border-radius: 14px; margin: 12px 0; }
+    .alerta { background: var(--superficie); border-left: 6px solid var(--error); padding: 12px 16px; border-radius: 10px; font-weight: 600; }
+    .nota { color: var(--suave); margin: 8px 0; }
+    .error { color: var(--error); font-weight: 600; min-height: 1.45em; margin: 8px 0 0; }
+    .etiqueta { margin: 8px 0 0; font-weight: 700; letter-spacing: .03em; color: var(--suave); }
+    .libre { font-size: 2.6rem; font-weight: 800; margin: 0; line-height: 1.1; }
+    .libre.negativo::before { content: "⚠ "; }
+    .faltan { font-weight: 700; color: var(--error); margin: 4px 0; }
+    .guia { font-size: 1.25rem; font-weight: 600; margin: 4px 0 12px; }
+    .proximo { font-weight: 600; margin: 8px 0; }
+    details { margin: 12px 0; }
+    summary { min-height: 48px; display: flex; align-items: center; cursor: pointer; font-weight: 600; color: var(--acento); }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 6px 0; text-align: left; border-bottom: 1px solid var(--superficie2); }
+    td { text-align: right; font-variant-numeric: tabular-nums; }
+    .resumen { margin: 16px 0; }
+    .resumen caption { text-align: left; font-weight: 700; padding: 4px 0; }
+
+    /* Listas */
+    .lista { list-style: none; padding: 0; margin: 0; }
+    .lista li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--superficie2); }
+    .lista li.bloque { flex-direction: column; align-items: stretch; }
+    .fila { display: flex; flex-direction: column; min-width: 0; }
+    .fila span { color: var(--suave); }
+    .monto-item { font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .botones { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+    .botones button { flex: 1 1 auto; }
+    .acciones { margin-top: 16px; }
+    .fila-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+    .fila-chips button { flex: 1 1 auto; }
+    .tarjeta .fila { margin-bottom: 4px; }
+    .total-cuentas { font-size: 2rem; font-weight: 800; margin: 0; }
+
+    /* Chips, segmentos y baldosas */
+    .opciones { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
+    .chip.activo { background: var(--acento); color: var(--sobre-acento); }
+    .segmentos { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin: 8px 0 16px; }
+    .segmentos button { background: var(--superficie); }
+    .segmentos button.activo { border-color: var(--acento); color: var(--acento); }
+    .baldosas { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 12px 0; }
+    .baldosa { min-height: 64px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; background: var(--superficie2); line-height: 1.2; }
+    .baldosa small { font-size: 1rem; font-weight: 400; color: var(--suave); }
+    .baldosa.activo { border-color: var(--acento); }
+    .baldosa.activo::after { content: "✓"; color: var(--acento); }
+    .baldosa.mas { background: transparent; border: 2px dashed var(--borde); }
+    fieldset { border: 0; padding: 0; margin: 0; }
+    .radio { display: flex; align-items: center; gap: 12px; min-height: 48px; font-weight: 400; margin: 0; }
+    .radio input { width: 24px; height: 24px; }
+
+    /* Campo táctil: fila con etiqueta a la izquierda y valor a la derecha */
+    .campo-toque {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 60px;
+      background: transparent; border: 0; border-bottom: 2px solid var(--superficie2); border-radius: 0; padding: 8px 4px; text-align: left;
+    }
+    .campo-toque .et { color: var(--suave); font-weight: 400; }
+    .campo-toque .val { flex: 1; text-align: right; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+    .campo-toque .val.vacio { color: var(--suave); font-weight: 400; }
+    .campo-toque.activo { border-bottom-color: var(--acento); }
+    .monto-grande { font-size: 2.2rem; font-weight: 800; }
+
+    /* Registro inicial */
+    .progreso { margin: 4px 0 12px; }
+    .progreso-barra { height: 8px; background: var(--superficie2); border-radius: 4px; overflow: hidden; }
+    .progreso-barra > div { height: 100%; background: var(--acento); }
+    .progreso p { margin: 6px 0 0; color: var(--suave); font-weight: 600; }
+
+    /* Hoja inferior (selectores y teclado) */
+    .fondo-hoja { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 20; display: flex; align-items: flex-end; justify-content: center; }
+    .hoja {
+      width: 100%; max-width: 32rem; max-height: 85vh; overflow-y: auto; background: var(--fondo); box-shadow: var(--sombra);
+      border-radius: 20px 20px 0 0; padding: 8px 16px calc(16px + env(safe-area-inset-bottom));
+    }
+    .hoja-cab { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .hoja-cab h2 { margin: 8px 0; }
+    .hoja-cab button { background: transparent; }
+    .teclado { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 8px; }
+    .teclado button { min-height: 60px; font-size: 1.4rem; }
+    .teclado .ok { grid-column: 4; grid-row: 3 / span 2; }
+    .teclado .cero { grid-column: 1 / span 3; }
+    .pantalla-teclado { text-align: right; padding: 8px 4px; min-height: 3.2rem; }
+
+    /* Barra inferior, botón flotante y avisos */
+    nav {
+      position: fixed; left: 0; right: 0; bottom: 0; display: flex; background: var(--superficie); z-index: 10;
+      padding-bottom: env(safe-area-inset-bottom); border-top: 1px solid var(--superficie2);
+    }
+    nav button { flex: 1; flex-direction: column; display: flex; align-items: center; justify-content: center; gap: 2px; border: 0; border-radius: 0; background: transparent; min-height: 64px; padding: 6px 2px; font-weight: 500; color: var(--suave); }
+    nav button.activo { color: var(--acento); font-weight: 700; }
+    nav button.activo span { text-decoration: underline; text-underline-offset: 4px; }
+    .fab {
+      position: fixed; right: 16px; bottom: calc(80px + env(safe-area-inset-bottom)); z-index: 9; display: inline-flex; align-items: center; gap: 8px;
+      min-height: 56px; padding: 8px 20px; border-radius: 28px; box-shadow: 0 4px 14px rgba(0,0,0,.35);
+      background: var(--acento); color: var(--sobre-acento);
+    }
+    .aviso {
+      position: fixed; left: 0; right: 0; bottom: calc(64px + env(safe-area-inset-bottom)); z-index: 11; display: flex; justify-content: space-between;
+      align-items: center; gap: 12px; padding: 12px 16px; background: var(--texto); color: var(--fondo);
+    }
+    .aviso button { background: transparent; color: inherit; border-color: currentColor; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <noscript>Esta aplicación necesita JavaScript.</noscript>
+  <script type="module" src="app.js"></script>
+</body>
+</html>
