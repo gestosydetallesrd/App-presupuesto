@@ -981,7 +981,8 @@ function validarDatos(x) {
     saldoInicial: entero(c.saldoInicial, "saldo inicial", 0, true),
     fechaLimite: fecha(c.fechaLimite, "fecha l\xEDmite"),
     inicioCompleto: c.inicioCompleto,
-    pasoInicio: entero(c.pasoInicio, "paso del registro inicial", 1, true, 4)
+    pasoInicio: entero(c.pasoInicio, "paso del registro inicial", 1, true, 4),
+    ultimoRespaldo: fecha(c.ultimoRespaldo, "fecha del \xFAltimo respaldo", true)
   });
   const movimientos = lista(x.movimientos, "movimientos").map(
     (m) => sinVacios({
@@ -1372,6 +1373,25 @@ function nombreSugerido(t, banco) {
   if (t === "efectivo" || t === "otro") return PALABRA[t];
   return banco ? `${PALABRA[t]} ${banco}` : PALABRA[t];
 }
+function necesitaRespaldo(d, hoy) {
+  const registros = d.movimientos.length + d.pendientes.filter((p) => p.pagadoEn).length;
+  if (registros < 5) return null;
+  const ultimo = d.config.ultimoRespaldo;
+  if (!ultimo) {
+    return { dias: null, texto: "Nunca has guardado un respaldo. Tus datos viven solo en este tel\xE9fono: guarda una copia en un lugar seguro." };
+  }
+  const dias = diaNumero(hoy) - diaNumero(ultimo);
+  if (dias < 7) return null;
+  return { dias, texto: `Hace ${dias} d\xEDas que no haces un respaldo. Guardar una copia toma un minuto.` };
+}
+var TAMANOS_LETRA = [
+  { clave: "normal", texto: "Normal", pxBase: 18 },
+  { clave: "grande", texto: "Grande", pxBase: 22 },
+  { clave: "muygrande", texto: "Muy grande", pxBase: 26 }
+];
+function tamanoDeLetra(clave) {
+  return TAMANOS_LETRA.find((t) => t.clave === clave) ?? TAMANOS_LETRA[0];
+}
 
 // src/ui/base.ts
 var app = { datos: null, vista: { t: "hoy" }, aviso: null };
@@ -1627,8 +1647,8 @@ async function aplicar(nuevo, mensaje) {
   if (mensaje) mostrarAviso(mensaje, previo);
   return true;
 }
-function mostrarAviso(texto2, previo) {
-  app.aviso = { texto: texto2, previo };
+function mostrarAviso(texto2, previo, accion) {
+  app.aviso = { texto: texto2, previo, accion };
   window.clearTimeout(avisoTimer);
   avisoTimer = window.setTimeout(() => {
     app.aviso = null;
@@ -1719,9 +1739,27 @@ function baldosasElegir(opciones, inicial, alCambiar, etiqueta) {
   pintar3();
   return { el: caja, valor: () => valor };
 }
+var CLAVE_LETRA = "tamanoLetra";
+function leerTamanoLetra() {
+  try {
+    return localStorage.getItem(CLAVE_LETRA);
+  } catch {
+    return null;
+  }
+}
+function aplicarTamanoLetra(clave, guardar2 = false) {
+  const t = tamanoDeLetra(clave);
+  document.documentElement.style.fontSize = `${16 * t.pxBase / 18}px`;
+  if (!guardar2) return;
+  try {
+    localStorage.setItem(CLAVE_LETRA, t.clave);
+  } catch {
+  }
+}
 
 // src/ui/ajustes.ts
 var MAX_BYTES = 5 * 1024 * 1024;
+var esInstalada = () => window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 function descargar(nombre, contenido, tipo) {
   const url = URL.createObjectURL(new Blob([contenido], { type: tipo }));
   const a = h("a", { href: url, download: nombre });
@@ -1730,47 +1768,118 @@ function descargar(nombre, contenido, tipo) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1e3);
 }
+function revisarRespaldo(texto2, zona, err, alCancelar) {
+  err.textContent = "";
+  zona.replaceChildren();
+  if (texto2.length > MAX_BYTES) return void (err.textContent = "El texto es demasiado grande para ser un respaldo.");
+  const r = leerRespaldo(texto2);
+  if (!r.ok) return void (err.textContent = `No se restaur\xF3 nada. ${r.error}`);
+  const n = r.datos;
+  zona.append(
+    h(
+      "div",
+      { className: "tarjeta" },
+      h("p", {}, `Este respaldo tiene ${n.movimientos.length} movimientos y ${n.pendientes.length} pagos. Dinero calculado: ${formatearMonto(calcularSaldo(n))}.`),
+      h("p", {}, app.datos ? "Restaurarlo reemplaza todo lo que tienes ahora. Podr\xE1s deshacerlo durante unos segundos." : "Se cargar\xE1n estos datos en este tel\xE9fono."),
+      h(
+        "button",
+        {
+          type: "button",
+          className: "primario",
+          onclick: async () => {
+            if (await aplicar(n, "Respaldo restaurado.")) ir({ t: "hoy" });
+          }
+        },
+        app.datos ? "Reemplazar mis datos" : "Cargar respaldo"
+      ),
+      h("button", { type: "button", onclick: () => (zona.replaceChildren(), alCancelar()) }, "Cancelar")
+    )
+  );
+}
 function bloqueRestaurar(err) {
   const zona = h("div", {});
-  const archivo = h("input", { type: "file", accept: "application/json,.json" });
+  const archivo = h("input", { type: "file", accept: "application/json,.json,text/plain" });
   archivo.addEventListener("change", async () => {
-    err.textContent = "";
-    zona.replaceChildren();
     const f = archivo.files?.[0];
     if (!f) return;
     if (f.size > MAX_BYTES) return void (err.textContent = "El archivo es demasiado grande para ser un respaldo.");
-    const r = leerRespaldo(await f.text());
-    if (!r.ok) return void (err.textContent = `No se restaur\xF3 nada. ${r.error}`);
-    const n = r.datos;
-    zona.append(
-      h(
-        "div",
-        { className: "tarjeta" },
-        h("p", {}, `Este respaldo tiene ${n.movimientos.length} movimientos y ${n.pendientes.length} pagos. Dinero calculado: ${formatearMonto(calcularSaldo(n))}.`),
-        h("p", {}, app.datos ? "Restaurarlo reemplaza todo lo que tienes ahora. Podr\xE1s deshacerlo durante unos segundos." : "Se cargar\xE1n estos datos en este navegador."),
-        h(
-          "button",
-          {
-            type: "button",
-            className: "primario",
-            onclick: async () => {
-              if (await aplicar(n, "Respaldo restaurado.")) ir({ t: "hoy" });
-            }
-          },
-          app.datos ? "Reemplazar mis datos" : "Cargar respaldo"
-        ),
-        h("button", { type: "button", onclick: () => (zona.replaceChildren(), archivo.value = "") }, "Cancelar")
-      )
-    );
+    revisarRespaldo(await f.text(), zona, err, () => archivo.value = "");
   });
-  return h("div", {}, campo("Elige un archivo de respaldo (.json)", archivo), zona);
+  const caja = h("textarea", { rows: 4, placeholder: "Pega aqu\xED el texto del respaldo", "aria-label": "Texto del respaldo", style: "width:100%;font:inherit;padding:8px;border-radius:10px" });
+  return h(
+    "div",
+    {},
+    campo("Elige un archivo de respaldo", archivo),
+    h(
+      "details",
+      {},
+      h("summary", {}, "O pega el texto del respaldo"),
+      caja,
+      h("button", { type: "button", onclick: () => revisarRespaldo(caja.value.trim(), zona, err, () => caja.value = "") }, "Revisar texto")
+    ),
+    zona
+  );
 }
 function pantallaAjustes(d) {
   const msg = h("p", { role: "status", className: "nota" });
   const err = h("p", { role: "alert", className: "error" });
   const restaurar = bloqueRestaurar(err);
+  const hoy = fechaLocal();
+  const marcarRespaldo = async () => {
+    const nuevo = { ...d, config: { ...d.config, ultimoRespaldo: hoy } };
+    await aplicar(nuevo);
+    return nuevo;
+  };
+  const contenido = (datos) => serializarRespaldo(datos, (/* @__PURE__ */ new Date()).toISOString());
+  const guardarConHoja = async () => {
+    err.textContent = "";
+    const datos = { ...d, config: { ...d.config, ultimoRespaldo: hoy } };
+    const archivo = new File([contenido(datos)], `finanzas-respaldo-${hoy}.json`, { type: "application/json" });
+    try {
+      if (navigator.canShare?.({ files: [archivo] })) {
+        await navigator.share({ files: [archivo], title: "Respaldo de Mis finanzas" });
+      } else if (!esInstalada()) {
+        descargar(archivo.name, contenido(datos), "application/json");
+      } else {
+        return void (err.textContent = 'Este tel\xE9fono no permite compartir archivos desde aqu\xED. Usa "Copiar como texto".');
+      }
+    } catch (ex) {
+      if (ex instanceof DOMException && ex.name === "AbortError") return;
+      return void (err.textContent = 'No se pudo guardar el archivo. Prueba con "Copiar como texto".');
+    }
+    await marcarRespaldo();
+    msg.textContent = "Respaldo listo. Gu\xE1rdalo en un lugar privado: el archivo no est\xE1 cifrado.";
+  };
+  const copiarTexto = async () => {
+    err.textContent = "";
+    try {
+      await navigator.clipboard.writeText(contenido({ ...d, config: { ...d.config, ultimoRespaldo: hoy } }));
+      await marcarRespaldo();
+      msg.textContent = "Copiado. P\xE9galo en Notas o env\xEDatelo por correo o WhatsApp. No est\xE1 cifrado: gu\xE1rdalo en un lugar privado.";
+    } catch {
+      err.textContent = 'No se pudo copiar. Prueba con "Guardar respaldo".';
+    }
+  };
+  const actual = tamanoDeLetra(leerTamanoLetra()).clave;
+  const botonesLetra = h(
+    "div",
+    { className: "segmentos", role: "group", "aria-label": "Tama\xF1o de letra" },
+    ...TAMANOS_LETRA.map(
+      (t) => h(
+        "button",
+        {
+          type: "button",
+          className: t.clave === actual ? "activo" : "",
+          "aria-pressed": String(t.clave === actual),
+          onclick: () => (aplicarTamanoLetra(t.clave, true), render())
+        },
+        t.texto
+      )
+    )
+  );
   const palabra = h("input", { type: "text", autocomplete: "off", autocapitalize: "characters" });
   const errBorrar = h("p", { role: "alert", className: "error" });
+  const ultimo = d.config.ultimoRespaldo;
   return h(
     "main",
     {},
@@ -1778,31 +1887,34 @@ function pantallaAjustes(d) {
     h(
       "p",
       { className: "alerta", role: "note" },
-      "Tus datos viven solo en este navegador y no est\xE1n cifrados. Si borras los datos del navegador, puedes perder todo. Haz un respaldo seguido y gu\xE1rdalo en un lugar privado."
+      "Tus datos viven solo en este tel\xE9fono y no est\xE1n cifrados. Si se borran los datos del navegador, o cambias de tel\xE9fono, puedes perder todo. Guarda un respaldo seguido en un lugar privado."
     ),
     h("h2", {}, "Respaldo"),
-    h(
-      "button",
-      {
-        type: "button",
-        className: "primario",
-        onclick: () => {
-          descargar(`finanzas-respaldo-${fechaLocal()}.json`, serializarRespaldo(d, (/* @__PURE__ */ new Date()).toISOString()), "application/json");
-          msg.textContent = "Respaldo descargado. El archivo no est\xE1 cifrado.";
-        }
-      },
-      "Descargar respaldo"
-    ),
+    h("p", { className: "nota" }, ultimo ? `\xDAltimo respaldo: ${fechaLarga(ultimo)}.` : "Todav\xEDa no has hecho ning\xFAn respaldo."),
+    h("button", { type: "button", className: "primario", onclick: () => void guardarConHoja() }, "Guardar respaldo"),
+    h("button", { type: "button", onclick: () => void copiarTexto() }, "Copiar como texto"),
+    h("p", { className: "nota" }, '"Guardar respaldo" abre las opciones del tel\xE9fono (Archivos, iCloud, correo\u2026). "Copiar como texto" sirve si lo anterior falla: p\xE9galo en Notas.'),
     h("h2", {}, "Restaurar"),
     restaurar,
+    h("h2", {}, "Letra"),
+    h("p", { className: "nota" }, "Tama\xF1o del texto en toda la app."),
+    botonesLetra,
     h("h2", {}, "Exportar"),
     h(
       "button",
       {
         type: "button",
-        onclick: () => {
-          descargar(`finanzas-${fechaLocal()}.csv`, exportarCSV(d), "text/csv;charset=utf-8");
-          msg.textContent = "Exportaci\xF3n descargada (CSV, sin cifrar).";
+        onclick: async () => {
+          const csv = exportarCSV(d);
+          const archivo = new File([csv], `finanzas-${hoy}.csv`, { type: "text/csv" });
+          try {
+            if (navigator.canShare?.({ files: [archivo] })) await navigator.share({ files: [archivo], title: "Mis finanzas (CSV)" });
+            else if (!esInstalada()) descargar(archivo.name, csv, "text/csv;charset=utf-8");
+            else return void (err.textContent = "Este tel\xE9fono no permite compartir archivos desde aqu\xED.");
+            msg.textContent = "Exportaci\xF3n lista (CSV, sin cifrar).";
+          } catch (ex) {
+            if (!(ex instanceof DOMException && ex.name === "AbortError")) err.textContent = "No se pudo exportar.";
+          }
         }
       },
       "Exportar a CSV"
@@ -1810,7 +1922,7 @@ function pantallaAjustes(d) {
     msg,
     err,
     h("h2", {}, "Borrar todo"),
-    h("p", {}, "Esto elimina todos tus datos de este navegador y no se puede deshacer. Haz un respaldo antes."),
+    h("p", {}, "Esto elimina todos tus datos de este tel\xE9fono y no se puede deshacer. Haz un respaldo antes."),
     campo("Para confirmar, escribe BORRAR", palabra),
     errBorrar,
     h(
@@ -2346,7 +2458,18 @@ function pantallaHoy(d) {
       )
     );
   }
-  const rec = recordatorio(d, hoy);
+  const resp = necesitaRespaldo(d, hoy);
+  if (resp) {
+    partes.push(
+      h(
+        "div",
+        { className: "tarjeta", role: "note" },
+        h("p", {}, resp.texto),
+        h("button", { type: "button", className: "secundario", onclick: () => ir({ t: "ajustes" }) }, "Respaldar ahora")
+      )
+    );
+  }
+  const rec = resp ? null : recordatorio(d, hoy);
   if (rec) {
     partes.push(
       h(
@@ -3124,17 +3247,19 @@ function pantallaPagos(d) {
   if (sinAsignarT > 0) partes.push(sinAsignarCard("tarjeta", "Compras con tarjeta sin asignar", sinAsignarT));
   if (!tarjetas.length && sinAsignarT <= 0) partes.push(h("p", { className: "nota" }, "A\xFAn no registras tarjetas."));
   partes.push(h("button", { type: "button", onclick: () => ir({ t: "credito", tipo: "tarjeta" }) }, "+ Agregar tarjeta"));
-  partes.push(h("h2", {}, "Fiado"));
+  const avanzado = [];
+  avanzado.push(h("h2", {}, "Fiado"));
   const fiados = d.creditos.filter((c) => c.tipo === "fiado");
   const sinAsignarF = calcularPorPagarDe(d.movimientos, "fiado", null);
-  for (const c of fiados) partes.push(tarjetaCard(d, c, hoy));
-  if (sinAsignarF > 0) partes.push(sinAsignarCard("fiado", "Fiado sin asignar", sinAsignarF));
-  if (!fiados.length && sinAsignarF <= 0) partes.push(h("p", { className: "nota" }, "No tienes fiado registrado."));
-  partes.push(h("button", { type: "button", onclick: () => ir({ t: "credito", tipo: "fiado" }) }, "+ Agregar persona (fiado)"));
-  partes.push(h("h2", {}, "Apartados"));
-  if (!d.apartados.length) partes.push(h("p", { className: "nota" }, "A\xFAn no tienes apartados."));
-  for (const a of d.apartados) partes.push(apartadoCard(d, a));
-  partes.push(h("button", { type: "button", onclick: () => ir({ t: "apartado" }) }, "+ Agregar apartado"));
+  for (const c of fiados) avanzado.push(tarjetaCard(d, c, hoy));
+  if (sinAsignarF > 0) avanzado.push(sinAsignarCard("fiado", "Fiado sin asignar", sinAsignarF));
+  if (!fiados.length && sinAsignarF <= 0) avanzado.push(h("p", { className: "nota" }, "No tienes fiado registrado."));
+  avanzado.push(h("button", { type: "button", onclick: () => ir({ t: "credito", tipo: "fiado" }) }, "+ Agregar persona (fiado)"));
+  avanzado.push(h("h2", {}, "Apartados"));
+  if (!d.apartados.length) avanzado.push(h("p", { className: "nota" }, "A\xFAn no tienes apartados."));
+  for (const a of d.apartados) avanzado.push(apartadoCard(d, a));
+  avanzado.push(h("button", { type: "button", onclick: () => ir({ t: "apartado" }) }, "+ Agregar apartado"));
+  partes.push(h("details", { open: d.apartados.length > 0 || fiados.length > 0 || sinAsignarF > 0 }, h("summary", {}, "M\xE1s opciones: fiado y apartados"), ...avanzado));
   return h("main", {}, ...partes);
 }
 function tarjetaCard(d, c, hoy) {
@@ -3807,18 +3932,24 @@ function pintar2() {
         "div",
         { className: "aviso", role: "status" },
         h("span", {}, app.aviso.texto),
-        app.aviso.previo && h("button", { type: "button", onclick: () => void deshacer() }, "Deshacer")
+        app.aviso.previo && h("button", { type: "button", onclick: () => void deshacer() }, "Deshacer"),
+        app.aviso.accion && h("button", { type: "button", onclick: app.aviso.accion.alPulsar }, app.aviso.accion.texto)
       )
     );
   }
 }
 function prepararSinConexion() {
   if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
+  const habiaVersion = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (habiaVersion) mostrarAviso("Hay una versi\xF3n nueva de la app.", null, { texto: "Actualizar", alPulsar: () => location.reload() });
+  });
   navigator.serviceWorker.register("sw.js").catch(() => {
   });
   void navigator.storage?.persist?.();
 }
 async function iniciar() {
+  aplicarTamanoLetra(leerTamanoLetra());
   registrarPintar(pintar2);
   prepararSinConexion();
   try {
