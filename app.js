@@ -21,6 +21,21 @@ function siguienteVencimiento(f, r) {
   const dia = Math.min(d, ultimo);
   return diaAFecha(Math.round(Date.UTC(a, m, dia) / 864e5));
 }
+function etiquetaCuenta(c) {
+  if (c.tipo === "efectivo") return "Efectivo";
+  switch (c.subtipo) {
+    case "ahorros":
+      return "Cuenta de ahorros";
+    case "corriente":
+      return "Cuenta corriente";
+    case "transferencias":
+      return "Para transferencias";
+    case "otro":
+      return "Otra forma de pago";
+    default:
+      return "Cuenta de banco";
+  }
+}
 function cuentaPorDefecto(cuentas) {
   return cuentas.find((c) => c.tipo === "efectivo") ?? cuentas[0];
 }
@@ -529,8 +544,10 @@ var mismoNombre = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 function validarSaldoInicial(c) {
   if (!Number.isSafeInteger(c) || c < 0) throw new Error("El dinero que tienes en la cuenta debe ser 0 o m\xE1s.");
 }
+var SUBTIPOS = ["ahorros", "corriente", "transferencias", "otro"];
 function agregarCuenta(d, c) {
   validarNombre(c.nombre);
+  if (c.subtipo !== void 0 && !SUBTIPOS.includes(c.subtipo)) throw new Error("El tipo de cuenta no es v\xE1lido.");
   validarSaldoInicial(c.saldoInicialCentavos);
   idLibre(d.cuentas, c.id);
   if (d.cuentas.some((x) => mismoNombre(x.nombre, c.nombre))) throw new Error("Ya tienes una cuenta con ese nombre.");
@@ -538,6 +555,7 @@ function agregarCuenta(d, c) {
     id: c.id,
     nombre: c.nombre.trim(),
     tipo: c.tipo,
+    subtipo: c.subtipo,
     banco: c.banco?.trim() || void 0,
     saldoInicial: c.saldoInicialCentavos
   });
@@ -1019,6 +1037,7 @@ function validarDatos(x) {
       id: texto(c2.id, "id de cuenta"),
       nombre: texto(c2.nombre, "nombre de la cuenta"),
       tipo: opcion(c2.tipo, ["efectivo", "banco"], "tipo de cuenta"),
+      subtipo: opcion(c2.subtipo, ["ahorros", "corriente", "transferencias", "otro"], "tipo de cuenta", true),
       banco: texto(c2.banco, "banco", true),
       saldoInicial: entero(c2.saldoInicial, "dinero inicial de la cuenta", 0)
     })
@@ -1187,7 +1206,11 @@ function claveDePago(p) {
 }
 function opcionesDePago(d) {
   const op = (texto2, pago, sub2) => ({ clave: claveDePago(pago), texto: texto2, pago, ...sub2 ? { sub: sub2 } : {} });
-  const detalleCuenta = (c) => c.tipo === "efectivo" ? c.nombre.toLowerCase() === "efectivo" ? void 0 : "Efectivo" : `${c.banco && c.banco !== c.nombre ? `${c.banco} \xB7 ` : ""}d\xE9bito o transferencia`;
+  const detalleCuenta = (c) => {
+    if (c.tipo === "efectivo") return c.nombre.toLowerCase() === "efectivo" ? void 0 : "Efectivo";
+    const banco = c.banco && c.banco !== c.nombre ? `${c.banco} \xB7 ` : "";
+    return c.subtipo ? `${banco}${etiquetaCuenta(c)}` : `${banco}d\xE9bito o transferencia`;
+  };
   const lista2 = d.cuentas.map((c) => op(c.nombre, { tipo: "cuenta", cuentaId: c.id }, detalleCuenta(c)));
   for (const tipo of ["tarjeta", "fiado"]) {
     const propias = d.creditos.filter((c) => c.tipo === tipo);
@@ -1334,6 +1357,20 @@ function recordatorio(d, hoy) {
 }
 function textoDePago(d, p) {
   return opcionesDePago(d).find((o) => o.clave === claveDePago(p))?.texto ?? "";
+}
+var FORMAS_DE_PAGO = [
+  { clave: "efectivo", texto: "Efectivo", descripcion: "Dinero en mano" },
+  { clave: "ahorros", texto: "Cuenta de ahorros", descripcion: "D\xE9bito o transferencia" },
+  { clave: "corriente", texto: "Cuenta corriente", descripcion: "D\xE9bito, cheque o transferencia" },
+  { clave: "transferencias", texto: "Transferencias", descripcion: "Cuenta que usas para transferir" },
+  { clave: "tarjeta", texto: "Tarjeta de cr\xE9dito", descripcion: "Lo pagas despu\xE9s" },
+  { clave: "otro", texto: "Otra", descripcion: "Ponle el nombre que quieras" }
+];
+var pideBanco = (t) => t !== "efectivo" && t !== "otro";
+var PALABRA = { efectivo: "Efectivo", ahorros: "Ahorros", corriente: "Corriente", transferencias: "Transferencias", tarjeta: "Tarjeta", otro: "" };
+function nombreSugerido(t, banco) {
+  if (t === "efectivo" || t === "otro") return PALABRA[t];
+  return banco ? `${PALABRA[t]} ${banco}` : PALABRA[t];
 }
 
 // src/ui/base.ts
@@ -1825,9 +1862,98 @@ function selectorBanco(etiqueta, inicial, alCambiar) {
   return { el: h("div", {}, h("p", { className: "etiqueta" }, etiqueta), baldosas.el, campoOtro), valor };
 }
 
+// src/ui/formapago.ts
+function abrirAsistenteFormaPago(o) {
+  const contenido = h("div", {});
+  const hoja = abrirHoja("Agregar forma de pago", contenido);
+  let tipo = "ahorros";
+  let banco;
+  const pintar3 = (...hijos) => contenido.replaceChildren(...hijos.filter((x) => !!x));
+  function paso1() {
+    const formas = FORMAS_DE_PAGO.filter((f) => !(o.soloCuentas && f.clave === "tarjeta"));
+    pintar3(
+      h("p", { className: "nota" }, "\xBFQu\xE9 quieres agregar?"),
+      h(
+        "div",
+        { className: "baldosas" },
+        ...formas.map(
+          (f) => h(
+            "button",
+            { type: "button", className: "baldosa", onclick: () => (tipo = f.clave, banco = void 0, pideBanco(tipo) ? paso2() : paso3()) },
+            f.texto,
+            h("small", {}, f.descripcion)
+          )
+        )
+      )
+    );
+  }
+  function paso2() {
+    const sel = selectorBanco("\xBFDe cu\xE1l banco?", banco);
+    pintar3(
+      sel.el,
+      h("button", { type: "button", className: "primario", onclick: () => (banco = sel.valor(), paso3()) }, "Siguiente"),
+      h("button", { type: "button", className: "secundario", onclick: () => (banco = void 0, paso3()) }, "Prefiero ponerle mi propio nombre"),
+      h("button", { type: "button", onclick: paso1 }, "Atr\xE1s")
+    );
+  }
+  function paso3() {
+    const err = h("p", { role: "alert", className: "error" });
+    const nombre = h("input", { type: "text", autocomplete: "off", value: nombreSugerido(tipo, banco) });
+    const saldo = campoMonto();
+    const corte = h("input", { type: "text", inputMode: "numeric" });
+    const pago = h("input", { type: "text", inputMode: "numeric" });
+    const dia = (t) => t.trim() === "" ? void 0 : Number(t.trim());
+    const guardar2 = async () => {
+      const d = app.datos;
+      try {
+        let nuevo;
+        let forma;
+        const id = nuevoId();
+        if (tipo === "tarjeta") {
+          nuevo = agregarCredito(d, { id, nombre: nombre.value, tipo: "tarjeta", diaCorte: dia(corte.value), diaPago: dia(pago.value) });
+          forma = { tipo: "tarjeta", referencia: id };
+        } else {
+          const t = saldo.value.trim();
+          const m = t === "" || /^0+(\.0*)?$/.test(t) ? 0 : parsearMonto(t);
+          if (m === null) return void (err.textContent = "Escribe cu\xE1nto tienes ahora, por ejemplo 5,000.");
+          nuevo = agregarCuenta(d, {
+            id,
+            nombre: nombre.value,
+            tipo: tipo === "efectivo" ? "efectivo" : "banco",
+            subtipo: tipo === "efectivo" ? void 0 : tipo,
+            banco,
+            saldoInicialCentavos: m
+          });
+          forma = { tipo: "cuenta", cuentaId: id };
+        }
+        if (await aplicar(nuevo)) {
+          hoja.cerrar();
+          o.alTerminar(forma);
+        }
+      } catch (ex) {
+        err.textContent = mensajeError(ex);
+      }
+    };
+    pintar3(
+      h(
+        "form",
+        { onsubmit: (e) => (e.preventDefault(), void guardar2()) },
+        campo("Nombre", nombre, "Ponle el nombre que quieras."),
+        tipo === "tarjeta" ? h("div", {}, campo("D\xEDa de corte (1 a 31, opcional)", corte), campo("D\xEDa l\xEDmite de pago (1 a 31, opcional)", pago)) : campo("\xBFCu\xE1nto tienes ahora?", conSigno(saldo), "Puedes dejarlo en 0."),
+        err,
+        h("button", { type: "submit", className: "primario" }, "Guardar"),
+        h("button", { type: "button", onclick: () => pideBanco(tipo) ? paso2() : paso1() }, "Atr\xE1s")
+      )
+    );
+    nombre.focus();
+  }
+  paso1();
+}
+
 // src/ui/cuentas.ts
 function pantallaCuentas(d) {
   const saldos = calcularSaldosPorCuenta(d);
+  const tarjetas = d.creditos.filter((c) => c.tipo === "tarjeta");
   return h(
     "main",
     {},
@@ -1840,14 +1966,27 @@ function pantallaCuentas(d) {
         (c) => h(
           "li",
           {},
-          h("div", { className: "fila" }, h("strong", {}, c.nombre), h("span", {}, c.tipo === "efectivo" ? "Efectivo" : c.banco && c.banco !== c.nombre ? c.banco : "Cuenta de banco")),
+          h("div", { className: "fila" }, h("strong", {}, c.nombre), h("span", {}, `${etiquetaCuenta(c)}${c.tipo !== "efectivo" && c.banco && c.banco !== c.nombre ? ` \xB7 ${c.banco}` : ""}`)),
           h("span", { className: "monto-item" }, formatearMonto(saldos.get(c.id) ?? 0)),
           h("button", { type: "button", "aria-label": `Editar ${c.nombre}`, onclick: () => ir({ t: "cuenta", editarId: c.id }) }, "Editar")
         )
       )
     ),
     h("div", { className: "fila-chips" }, h("button", { type: "button", onclick: () => ir({ t: "transferir" }) }, "Transferir"), h("button", { type: "button", onclick: () => ir({ t: "dia" }) }, "Ponerme al d\xEDa")),
-    h("button", { type: "button", className: "primario", onclick: () => ir({ t: "cuenta" }) }, "+ Agregar cuenta")
+    h("button", { type: "button", className: "primario", onclick: () => abrirAsistenteFormaPago({ alTerminar: () => ir({ t: "cuentas" }) }) }, "+ Agregar forma de pago"),
+    tarjetas.length ? h("h2", {}, "Tarjetas de cr\xE9dito") : null,
+    tarjetas.length ? h(
+      "ul",
+      { className: "lista" },
+      ...tarjetas.map(
+        (t) => h(
+          "li",
+          {},
+          h("div", { className: "fila" }, h("strong", {}, t.nombre), h("span", {}, `Por pagar: ${formatearMonto(calcularPorPagarDe(d.movimientos, "tarjeta", t.id))}`)),
+          h("button", { type: "button", "aria-label": `Ver ${t.nombre} en Pagos`, onclick: () => ir({ t: "pagos" }) }, "En Pagos")
+        )
+      )
+    ) : null
   );
 }
 function formularioCuenta(o) {
@@ -2384,6 +2523,7 @@ var limpiarMonto = (t) => t.replace(/\.$/, "");
 function pantallaGasto(d, editarId) {
   const actual = editarId ? d.movimientos.find((m) => m.id === editarId && m.tipo === "gasto") : void 0;
   if (editarId && !actual) return pantallaHoy(d);
+  const D = () => app.datos ?? d;
   let monto = actual ? pesosATexto(actual.montoCentavos) : "";
   let categoria = actual ? actual.categoria : categoriaPorDefecto(d);
   let pago = actual ? actual.medio === "tarjeta" || actual.medio === "fiado" ? { tipo: actual.medio, referencia: actual.referencia } : { tipo: "cuenta", cuentaId: actual.cuentaId ?? pagoPorDefectoCuenta(d) } : pagoPorDefecto(d);
@@ -2393,7 +2533,7 @@ function pantallaGasto(d, editarId) {
   const pintar3 = () => zona.replaceChildren(
     campoToque("Monto", parsearMonto(limpiarMonto(monto)) ? formatearMonto(parsearMonto(limpiarMonto(monto))) : void 0, pedirMonto, { activo: !monto, vacio: "Escribir monto" }),
     campoToque("Categor\xEDa", categoria, pedirCategoria, { vacio: "Sin categor\xEDa (opcional)" }),
-    campoToque("Pagado con", textoDePago(d, pago), pedirPago)
+    campoToque("Pagado con", textoDePago(D(), pago), pedirPago)
   );
   function pedirMonto() {
     abrirTeclado({
@@ -2434,12 +2574,16 @@ function pantallaGasto(d, editarId) {
   function pedirPago() {
     elegirOpcion({
       titulo: "Pagado con",
-      opciones: opcionesDePago(d).map((o) => ({ clave: o.clave, texto: o.texto, sub: o.sub })),
+      opciones: opcionesDePago(D()).map((o) => ({ clave: o.clave, texto: o.texto, sub: o.sub })),
       seleccionada: claveDePago(pago),
       alElegir: (c) => {
-        const o = opcionesDePago(d).find((x) => x.clave === c);
+        const o = opcionesDePago(D()).find((x) => x.clave === c);
         if (o) pago = o.pago;
         pintar3();
+      },
+      agregar: {
+        texto: "Agregar forma de pago",
+        alPulsar: () => abrirAsistenteFormaPago({ alTerminar: (nueva) => (pago = nueva, pintar3()) })
       }
     });
   }
@@ -2453,7 +2597,7 @@ function pantallaGasto(d, editarId) {
         if (!fecha2.value) return void (err.textContent = "Elige una fecha.");
         const forma = pago.tipo === "cuenta" ? { medio: "efectivo", cuentaId: pago.cuentaId, referencia: void 0 } : { medio: pago.tipo, cuentaId: void 0, referencia: pago.referencia };
         try {
-          const nuevo = actual ? editarGasto(d, actual.id, { montoCentavos: m, fecha: fecha2.value, categoria, ...forma }) : agregarGasto(d, { id: nuevoId(), montoCentavos: m, fecha: fecha2.value, categoria, ...forma });
+          const nuevo = actual ? editarGasto(D(), actual.id, { montoCentavos: m, fecha: fecha2.value, categoria, ...forma }) : agregarGasto(D(), { id: nuevoId(), montoCentavos: m, fecha: fecha2.value, categoria, ...forma });
           if (await aplicar(nuevo, actual ? "Gasto corregido." : "Gasto guardado.")) ir({ t: "hoy" });
         } catch (ex) {
           err.textContent = mensajeError(ex, "No se pudo guardar.");
@@ -2473,7 +2617,7 @@ function pantallaGasto(d, editarId) {
         onclick: async () => {
           if (!await confirmar("\xBFBorrar este gasto?", "Podr\xE1s deshacerlo durante unos segundos.", "Borrar gasto")) return;
           try {
-            if (await aplicar(borrarMovimiento(d, actual.id), "Gasto borrado.")) ir({ t: "hoy" });
+            if (await aplicar(borrarMovimiento(D(), actual.id), "Gasto borrado.")) ir({ t: "hoy" });
           } catch (ex) {
             err.textContent = mensajeError(ex, "No se pudo borrar.");
           }
@@ -3336,7 +3480,9 @@ var TIPOS = [
   { clave: "san", texto: "Dinero de un san", sub: "Te toca cobrar el san" },
   { clave: "prestado", texto: "Prestado", sub: "Alguien te presta dinero" }
 ];
-function pantallaRecibir(d) {
+function pantallaRecibir(d0) {
+  const D = () => app.datos ?? d0;
+  const d = d0;
   const hoy = fechaLocal();
   let monto = "";
   let tipo = "ingreso";
@@ -3345,7 +3491,7 @@ function pantallaRecibir(d) {
   const err = h("p", { role: "alert", className: "error" });
   const zona = h("div", {});
   const extra = h("div", {});
-  const nombreCuenta = (id) => d.cuentas.find((c) => c.id === id)?.nombre ?? "";
+  const nombreCuenta = (id) => D().cuentas.find((c) => c.id === id)?.nombre ?? "";
   const nombre = h("input", { type: "text", autocomplete: "off" });
   const cuando = h("input", { type: "date", value: sumarDias(hoy, 14), min: hoy });
   const montoDev = campoMonto();
@@ -3363,7 +3509,7 @@ function pantallaRecibir(d) {
       campoToque(
         "Entra en",
         nombreCuenta(cuentaId),
-        () => elegirOpcion({ titulo: "Entra en", opciones: d.cuentas.map((c) => ({ clave: c.id, texto: c.nombre, sub: c.banco === c.nombre ? void 0 : c.banco })), seleccionada: cuentaId, alElegir: (c) => (cuentaId = c, pintar3()) })
+        () => elegirOpcion({ titulo: "Entra en", opciones: D().cuentas.map((c) => ({ clave: c.id, texto: c.nombre, sub: c.banco === c.nombre ? void 0 : c.banco })), seleccionada: cuentaId, alElegir: (c) => (cuentaId = c, pintar3()), agregar: { texto: "Agregar forma de pago", alPulsar: () => abrirAsistenteFormaPago({ soloCuentas: true, alTerminar: (p) => (p.tipo === "cuenta" && (cuentaId = p.cuentaId), pintar3()) }) } })
       )
     );
     extra.replaceChildren();
@@ -3432,7 +3578,7 @@ function pantallaRecibir(d) {
           dev = { idPendiente: nuevoId(), nombre: nombre.value, vence: cuando.value, montoCentavos: md };
         }
         try {
-          const nuevo = recibirDinero(d, {
+          const nuevo = recibirDinero(D(), {
             id: nuevoId(),
             tipo,
             montoCentavos: m,
@@ -3514,8 +3660,8 @@ function pantallaTransferir(d) {
       {},
       encabezado("Transferir", { t: "hoy" }),
       pestanasDeEntrada("transferir"),
-      h("p", { className: "tarjeta" }, "Para transferir necesitas al menos dos cuentas. Agrega otra en la pesta\xF1a Cuentas."),
-      h("button", { type: "button", className: "primario", onclick: () => ir({ t: "cuenta" }) }, "+ Agregar cuenta")
+      h("p", { className: "tarjeta" }, "Para transferir necesitas al menos dos cuentas. Agrega otra forma de pago."),
+      h("button", { type: "button", className: "primario", onclick: () => abrirAsistenteFormaPago({ soloCuentas: true, alTerminar: () => ir({ t: "transferir" }) }) }, "+ Agregar forma de pago")
     );
   }
   const saldos = calcularSaldosPorCuenta(d);
