@@ -1132,6 +1132,41 @@ function exportarCSV(d) {
   return "\uFEFF" + filas.map((f) => f.map(celda).join(",")).join("\r\n") + "\r\n";
 }
 
+// src/resumen.ts
+function semanaDe(f) {
+  const n = diaNumero(f);
+  return diaAFecha(n - (n + 3) % 7);
+}
+var mesDe = (f) => f.slice(0, 7);
+function resumen(d) {
+  const semanas = /* @__PURE__ */ new Map();
+  const meses = /* @__PURE__ */ new Map();
+  const periodo = (mapa, clave) => {
+    let p = mapa.get(clave);
+    if (!p) mapa.set(clave, p = { clave, gastos: {}, totalGastos: 0, ingresos: 0, reembolsos: 0 });
+    return p;
+  };
+  const aplicar2 = (f, fn) => {
+    fn(periodo(semanas, semanaDe(f)));
+    fn(periodo(meses, mesDe(f)));
+  };
+  const gasto = (f, categoria, monto) => aplicar2(f, (p) => {
+    p.gastos[categoria] = (p.gastos[categoria] ?? 0) + monto;
+    p.totalGastos += monto;
+  });
+  for (const m of d.movimientos) {
+    if (m.tipo === "gasto") gasto(m.fecha, m.categoria ?? "Sin categor\xEDa", m.montoCentavos);
+    else if (m.tipo === "sinClasificar") gasto(m.fecha, "Sin clasificar", m.montoCentavos);
+    else if (m.tipo === "ingreso") aplicar2(m.fecha, (p) => p.ingresos += m.montoCentavos);
+    else if (m.tipo === "reembolso") aplicar2(m.fecha, (p) => p.reembolsos += m.montoCentavos);
+  }
+  for (const p of d.pendientes) {
+    if (p.pagadoEn && p.clase === "consumo") gasto(p.pagadoEn, "Pagos pendientes", p.montoCentavos);
+  }
+  const ordenar = (m) => [...m.values()].sort((a, b) => a.clave < b.clave ? 1 : -1);
+  return { semanas: ordenar(semanas), meses: ordenar(meses) };
+}
+
 // src/vistas.ts
 var MAX_ENTEROS = 9;
 function aplicarTecla(texto2, tecla) {
@@ -1152,25 +1187,45 @@ function claveDePago(p) {
 }
 function opcionesDePago(d) {
   const op = (texto2, pago, sub2) => ({ clave: claveDePago(pago), texto: texto2, pago, ...sub2 ? { sub: sub2 } : {} });
-  const lista2 = d.cuentas.map((c) => op(c.nombre, { tipo: "cuenta", cuentaId: c.id }, c.banco === c.nombre ? void 0 : c.banco));
+  const detalleCuenta = (c) => c.tipo === "efectivo" ? c.nombre.toLowerCase() === "efectivo" ? void 0 : "Efectivo" : `${c.banco && c.banco !== c.nombre ? `${c.banco} \xB7 ` : ""}d\xE9bito o transferencia`;
+  const lista2 = d.cuentas.map((c) => op(c.nombre, { tipo: "cuenta", cuentaId: c.id }, detalleCuenta(c)));
   for (const tipo of ["tarjeta", "fiado"]) {
     const propias = d.creditos.filter((c) => c.tipo === tipo);
-    if (propias.length) lista2.push(...propias.map((c) => op(c.nombre, { tipo, referencia: c.id })));
-    else lista2.push(op(tipo === "tarjeta" ? "Tarjeta" : "Fiado", { tipo }));
+    const sub2 = tipo === "tarjeta" ? "Tarjeta de cr\xE9dito" : "Fiado (lo pagas despu\xE9s)";
+    if (propias.length) lista2.push(...propias.map((c) => op(c.nombre, { tipo, referencia: c.id }, sub2)));
+    else lista2.push(op(tipo === "tarjeta" ? "Tarjeta" : "Fiado", { tipo }, sub2));
   }
   return lista2;
+}
+function pagoDeGasto(d, m) {
+  const def = cuentaPorDefecto(d.cuentas)?.id ?? "";
+  if (m.medio === "tarjeta" || m.medio === "fiado") {
+    const tipo = m.medio;
+    if (m.referencia === void 0) return { tipo };
+    return d.creditos.some((c) => c.id === m.referencia && c.tipo === tipo) ? { tipo, referencia: m.referencia } : null;
+  }
+  const id = m.cuentaId ?? def;
+  return d.cuentas.some((c) => c.id === id) ? { tipo: "cuenta", cuentaId: id } : null;
 }
 function pagoPorDefecto(d) {
   const def = cuentaPorDefecto(d.cuentas)?.id ?? "";
   const ultimo = [...d.movimientos].reverse().find((m) => m.tipo === "gasto");
-  if (!ultimo) return { tipo: "cuenta", cuentaId: def };
-  if (ultimo.medio === "tarjeta" || ultimo.medio === "fiado") {
-    const tipo = ultimo.medio;
-    if (ultimo.referencia === void 0) return { tipo };
-    return d.creditos.some((c) => c.id === ultimo.referencia && c.tipo === tipo) ? { tipo, referencia: ultimo.referencia } : { tipo: "cuenta", cuentaId: def };
+  return ultimo && pagoDeGasto(d, ultimo) || { tipo: "cuenta", cuentaId: def };
+}
+function gastosFrecuentes(d, max = 4) {
+  const vistos = /* @__PURE__ */ new Set();
+  const lista2 = [];
+  for (const m of [...d.movimientos].reverse()) {
+    if (m.tipo !== "gasto") continue;
+    const pago = pagoDeGasto(d, m);
+    if (!pago) continue;
+    const clave = `${m.categoria ?? ""}|${m.montoCentavos}|${claveDePago(pago)}`;
+    if (vistos.has(clave)) continue;
+    vistos.add(clave);
+    lista2.push({ ...m.categoria ? { categoria: m.categoria } : {}, montoCentavos: m.montoCentavos, pago });
+    if (lista2.length >= max) break;
   }
-  const id = ultimo.cuentaId ?? def;
-  return { tipo: "cuenta", cuentaId: d.cuentas.some((c) => c.id === id) ? id : def };
+  return lista2;
 }
 function categoriaPorDefecto(d) {
   const ultimo = [...d.movimientos].reverse().find((m) => m.tipo === "gasto" && m.categoria);
@@ -1192,7 +1247,7 @@ var TITULOS = {
   sinClasificar: "Sin clasificar",
   transferencia: "Transferencia"
 };
-function movimientosDelMes(d, mes) {
+function itemsDe(d) {
   const def = cuentaPorDefecto(d.cuentas)?.id;
   const cuenta = (id) => d.cuentas.find((c) => c.id === (id ?? def))?.nombre ?? "";
   const credito = (id) => id ? d.creditos.find((c) => c.id === id)?.nombre : void 0;
@@ -1221,7 +1276,7 @@ function movimientosDelMes(d, mes) {
     }
     return { id: m.id, origen: "movimiento", fecha: m.fecha, titulo, detalle, montoCentavos: m.montoCentavos, efecto, tipo: m.tipo };
   };
-  const todos = [
+  return [
     ...d.movimientos.map(desdeMov),
     ...d.pendientes.filter((p) => p.pagadoEn).map((p) => ({
       id: p.id,
@@ -1234,6 +1289,9 @@ function movimientosDelMes(d, mes) {
       tipo: "pendiente"
     }))
   ];
+}
+function movimientosDelMes(d, mes) {
+  const todos = itemsDe(d);
   const delMes = todos.map((x, i) => ({ x, i })).filter(({ x }) => x.fecha.startsWith(mes));
   delMes.sort((a, b) => a.x.fecha === b.x.fecha ? b.i - a.i : a.x.fecha < b.x.fecha ? 1 : -1);
   const dias = [];
@@ -1252,6 +1310,30 @@ function pasoInicial(d) {
   if (d.cuentas.length === 0) return 1;
   const p = d.config.pasoInicio ?? 1;
   return Math.min(Math.max(Math.trunc(p), 1), PASOS_INICIO);
+}
+function gastoDelPeriodo(d, hoy) {
+  const lunes = semanaDe(hoy);
+  let h2 = 0;
+  let sem = 0;
+  for (const i of itemsDe(d)) {
+    if (i.efecto !== "gasto" || i.fecha > hoy) continue;
+    if (i.fecha === hoy) h2 += i.montoCentavos;
+    if (i.fecha >= lunes) sem += i.montoCentavos;
+  }
+  return { hoy: h2, semana: sem };
+}
+function recordatorio(d, hoy) {
+  const fechas = [...d.movimientos.map((m) => m.fecha), ...d.diasSinGasto, ...d.pendientes.flatMap((p) => p.pagadoEn ? [p.pagadoEn] : [])];
+  if (fechas.includes(hoy)) return null;
+  const ultimo = fechas.filter((f) => f < hoy).sort().at(-1);
+  const dias = ultimo ? diaNumero(hoy) - diaNumero(ultimo) : 0;
+  if (dias >= 3) {
+    return { tipo: "atrasado", dias, texto: `Hace ${dias} d\xEDas que no registras nada. Si te cuesta recordarlo todo, usa "Ponerme al d\xEDa" y listo.` };
+  }
+  return { tipo: "hoy", dias, texto: "\xBFGastaste algo hoy? An\xF3talo, o marca que hoy no gastaste." };
+}
+function textoDePago(d, p) {
+  return opcionesDePago(d).find((o) => o.clave === claveDePago(p))?.texto ?? "";
 }
 
 // src/ui/base.ts
@@ -2062,6 +2144,7 @@ function pantallaDia(d) {
 }
 
 // src/ui/hoy.ts
+var mostrarErrorHoy = (t) => mostrarAviso(t, null);
 var mayuscula = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 var SIGNO = { gasto: "\u2212", ingreso: "+", neutro: "" };
 var TEXTO_EFECTO = { gasto: "Gasto", ingreso: "Ingreso", neutro: "" };
@@ -2086,6 +2169,48 @@ function pantallaHoy(d) {
   partes.push(h("p", { className: "libre" + (r.libre < 0 ? " negativo" : "") }, formatearMonto(r.libre)));
   if (r.libre < 0) partes.push(h("p", { className: "faltan" }, `Te faltan ${formatearMonto(r.faltan)} para cubrir lo registrado.`));
   else if (r.guiaDiaria !== null) partes.push(h("p", { className: "guia" }, `Gu\xEDa por d\xEDa: ${formatearMonto(r.guiaDiaria)}`));
+  partes.push(h("button", { type: "button", className: "primario", onclick: () => ir({ t: "gasto" }) }, "+ Registrar un gasto"));
+  const llevas = gastoDelPeriodo(d, hoy);
+  if (llevas.semana > 0) partes.push(h("p", { className: "nota" }, `Hoy llevas ${formatearMonto(llevas.hoy)} \xB7 esta semana ${formatearMonto(llevas.semana)}`));
+  const frecuentes = gastosFrecuentes(d);
+  if (frecuentes.length) {
+    partes.push(
+      h("p", { className: "etiqueta" }, "REPETIR UNO RECIENTE"),
+      h(
+        "div",
+        { className: "fila-chips" },
+        ...frecuentes.map(
+          (g) => h(
+            "button",
+            {
+              type: "button",
+              "aria-label": `Repetir ${g.categoria ?? "gasto"} de ${formatearMonto(g.montoCentavos)} con ${textoDePago(d, g.pago)}`,
+              onclick: async () => {
+                const forma = g.pago.tipo === "cuenta" ? { medio: "efectivo", cuentaId: g.pago.cuentaId } : { medio: g.pago.tipo, referencia: g.pago.referencia };
+                try {
+                  if (app.datos && await aplicar(agregarGasto(app.datos, { id: nuevoId(), montoCentavos: g.montoCentavos, fecha: hoy, categoria: g.categoria, ...forma }), "Gasto repetido y guardado.")) ir({ t: "hoy" });
+                } catch (ex) {
+                  mostrarErrorHoy(mensajeError(ex));
+                }
+              }
+            },
+            `${g.categoria ?? "Gasto"} \xB7 ${formatearMonto(g.montoCentavos)}`
+          )
+        )
+      )
+    );
+  }
+  const rec = recordatorio(d, hoy);
+  if (rec) {
+    partes.push(
+      h(
+        "div",
+        { className: "tarjeta", role: "note" },
+        h("p", {}, rec.texto),
+        rec.tipo === "atrasado" ? h("button", { type: "button", className: "secundario", onclick: () => ir({ t: "dia" }) }, "Ponerme al d\xEDa") : h("button", { type: "button", className: "secundario", onclick: async () => app.datos && await aplicar(marcarSinGasto(app.datos, hoy), "Listo: hoy no gastaste.") && ir({ t: "hoy" }) }, "Hoy no gast\xE9")
+      )
+    );
+  }
   if (r.fechaVencida) partes.push(pedirFechaNueva(d, hoy));
   if (d.pendientes.every((p) => p.pagadoEn)) partes.push(h("p", { className: "nota" }, "A\xFAn no incluye pagos pendientes."));
   const lejanos = prestamosFueraDelPeriodo(d.pendientes, d.config.fechaLimite);
@@ -2139,7 +2264,7 @@ function pantallaHoy(d) {
       h("button", { type: "button", onclick: () => ir({ t: "recibir" }) }, "+ Recib\xED dinero"),
       h("button", { type: "button", onclick: () => ir({ t: "transferir" }) }, "Transferir"),
       h("button", { type: "button", onclick: () => ir({ t: "dia" }) }, "Ponerme al d\xEDa"),
-      sinGastoHoy ? h("p", { className: "nota" }, "\u2713 Hoy marcado sin gastos.") : gastoHoy ? null : h(
+      sinGastoHoy ? h("p", { className: "nota" }, "\u2713 Hoy marcado sin gastos.") : gastoHoy || rec ? null : h(
         "button",
         { type: "button", onclick: async () => app.datos && await aplicar(marcarSinGasto(app.datos, hoy), "Listo: hoy no gastaste.") && ir({ t: "hoy" }) },
         "Hoy no gast\xE9"
@@ -2250,9 +2375,6 @@ function pestanasDeEntrada(activa) {
   ]);
 }
 var limpiarMonto = (t) => t.replace(/\.$/, "");
-function textoDePago(d, p) {
-  return opcionesDePago(d).find((o) => o.clave === claveDePago(p))?.texto ?? "";
-}
 function pantallaGasto(d, editarId) {
   const actual = editarId ? d.movimientos.find((m) => m.id === editarId && m.tipo === "gasto") : void 0;
   if (editarId && !actual) return pantallaHoy(d);
@@ -3336,47 +3458,19 @@ function pantallaRecibir(d) {
   return h("main", {}, encabezado("Recib\xED dinero", { t: "hoy" }), pestanasDeEntrada("recibir"), form);
 }
 
-// src/resumen.ts
-function semanaDe(f) {
-  const n = diaNumero(f);
-  return diaAFecha(n - (n + 3) % 7);
-}
-var mesDe = (f) => f.slice(0, 7);
-function resumen(d) {
-  const semanas = /* @__PURE__ */ new Map();
-  const meses = /* @__PURE__ */ new Map();
-  const periodo = (mapa, clave) => {
-    let p = mapa.get(clave);
-    if (!p) mapa.set(clave, p = { clave, gastos: {}, totalGastos: 0, ingresos: 0, reembolsos: 0 });
-    return p;
-  };
-  const aplicar2 = (f, fn) => {
-    fn(periodo(semanas, semanaDe(f)));
-    fn(periodo(meses, mesDe(f)));
-  };
-  const gasto = (f, categoria, monto) => aplicar2(f, (p) => {
-    p.gastos[categoria] = (p.gastos[categoria] ?? 0) + monto;
-    p.totalGastos += monto;
-  });
-  for (const m of d.movimientos) {
-    if (m.tipo === "gasto") gasto(m.fecha, m.categoria ?? "Sin categor\xEDa", m.montoCentavos);
-    else if (m.tipo === "sinClasificar") gasto(m.fecha, "Sin clasificar", m.montoCentavos);
-    else if (m.tipo === "ingreso") aplicar2(m.fecha, (p) => p.ingresos += m.montoCentavos);
-    else if (m.tipo === "reembolso") aplicar2(m.fecha, (p) => p.reembolsos += m.montoCentavos);
-  }
-  for (const p of d.pendientes) {
-    if (p.pagadoEn && p.clase === "consumo") gasto(p.pagadoEn, "Pagos pendientes", p.montoCentavos);
-  }
-  const ordenar = (m) => [...m.values()].sort((a, b) => a.clave < b.clave ? 1 : -1);
-  return { semanas: ordenar(semanas), meses: ordenar(meses) };
-}
-
 // src/ui/resumen.ts
 var MESES2 = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 var modo = "semana";
 function tabla(p, mes) {
   const titulo = mes ? `${MESES2[Number(p.clave.slice(5)) - 1]} ${p.clave.slice(0, 4)}` : `Semana del ${fechaLarga(p.clave)}`;
   const cats = Object.entries(p.gastos).sort((a, b) => b[1] - a[1]);
+  const mayor = Math.max(1, ...cats.map(([, v]) => v));
+  const filaCat = (n, v) => h(
+    "tr",
+    {},
+    h("th", { scope: "row" }, n, h("div", { className: "barra", "aria-hidden": "true" }, h("div", { style: `width:${Math.max(3, Math.round(v / mayor * 100))}%` }))),
+    h("td", {}, formatearMonto(v))
+  );
   const fila = (n, v, fuerte = false) => h("tr", {}, h("th", { scope: "row" }, fuerte ? h("strong", {}, n) : n), h("td", {}, fuerte ? h("strong", {}, formatearMonto(v)) : formatearMonto(v)));
   return h(
     "table",
@@ -3385,7 +3479,7 @@ function tabla(p, mes) {
     h(
       "tbody",
       {},
-      ...cats.map(([c, v]) => fila(c, v)),
+      ...cats.map(([c, v]) => filaCat(c, v)),
       fila("Total de gastos", p.totalGastos, true),
       p.ingresos ? fila("Ingresos", p.ingresos) : null,
       p.reembolsos ? fila("Reembolsos (aparte)", p.reembolsos) : null
