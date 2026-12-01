@@ -63,6 +63,10 @@
     main > button, form > button, .acciones > button, .bloque-botones > button { display: block; width: 100%; margin-top: 12px; }
     :focus-visible { outline: 3px solid var(--acento); outline-offset: 2px; }
 
+    .dos-botones { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 12px 0; }
+    .dos-botones button { min-height: 60px; font-size: 1.15rem; }
+    button.fuerte { border-color: var(--acento); color: var(--acento); }
+
     /* Encabezado de pantalla */
     .encabezado { display: flex; flex-wrap: wrap; align-items: center; margin: 0 0 8px -8px; }
     .encabezado h1 { margin: 0 0 0 8px; flex: 1 1 100%; }

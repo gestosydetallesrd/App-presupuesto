@@ -2169,7 +2169,14 @@ function pantallaHoy(d) {
   partes.push(h("p", { className: "libre" + (r.libre < 0 ? " negativo" : "") }, formatearMonto(r.libre)));
   if (r.libre < 0) partes.push(h("p", { className: "faltan" }, `Te faltan ${formatearMonto(r.faltan)} para cubrir lo registrado.`));
   else if (r.guiaDiaria !== null) partes.push(h("p", { className: "guia" }, `Gu\xEDa por d\xEDa: ${formatearMonto(r.guiaDiaria)}`));
-  partes.push(h("button", { type: "button", className: "primario", onclick: () => ir({ t: "gasto" }) }, "+ Registrar un gasto"));
+  partes.push(
+    h(
+      "div",
+      { className: "dos-botones" },
+      h("button", { type: "button", className: "primario", "aria-label": "Registrar un gasto", onclick: () => ir({ t: "gasto" }) }, "\u2212 Gasto"),
+      h("button", { type: "button", className: "secundario fuerte", "aria-label": "Registrar un ingreso", onclick: () => ir({ t: "recibir" }) }, "+ Ingreso")
+    )
+  );
   const llevas = gastoDelPeriodo(d, hoy);
   if (llevas.semana > 0) partes.push(h("p", { className: "nota" }, `Hoy llevas ${formatearMonto(llevas.hoy)} \xB7 esta semana ${formatearMonto(llevas.semana)}`));
   const frecuentes = gastosFrecuentes(d);
@@ -2261,7 +2268,6 @@ function pantallaHoy(d) {
     h(
       "div",
       { className: "fila-chips" },
-      h("button", { type: "button", onclick: () => ir({ t: "recibir" }) }, "+ Recib\xED dinero"),
       h("button", { type: "button", onclick: () => ir({ t: "transferir" }) }, "Transferir"),
       h("button", { type: "button", onclick: () => ir({ t: "dia" }) }, "Ponerme al d\xEDa"),
       sinGastoHoy ? h("p", { className: "nota" }, "\u2713 Hoy marcado sin gastos.") : gastoHoy || rec ? null : h(
