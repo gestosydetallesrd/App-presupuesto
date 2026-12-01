@@ -22,12 +22,15 @@
       --fondo: #F6F8F5; --superficie: #EAF0EC; --superficie2: #D9E3DD; --texto: #14211F; --suave: #4A5A56;
       --borde: #7A8B86; --acento: #0B6B63; --sobre-acento: #FFFFFF; --error: #B3261E; --atencion: #9A4A12; --ok: #1F6B3A;
       --sombra: 0 -8px 24px rgba(10,30,28,.18);
+      /* Colores de las gráficas (≥ 3:1 contra los fondos). Nunca son lo único que informa: siempre hay texto. */
+      --g1: #0B6B63; --g2: #B07F0A; --g3: #2F6DA3; --g4: #B5573A; --g5: #7A5C99; --g6: #5F7A72;
     }
     @media (prefers-color-scheme: dark) {
       :root {
         --fondo: #0E1B1E; --superficie: #162A2E; --superficie2: #1F3A3F; --texto: #EAF4F1; --suave: #A9BDB8;
         --borde: #5B7873; --acento: #4FD1C0; --sobre-acento: #062421; --error: #FFB4AB; --atencion: #F4B26B; --ok: #8FDDA8;
         --sombra: 0 -8px 24px rgba(0,0,0,.55);
+        --g1: #4FD1C0; --g2: #F2C14E; --g3: #7FB2E5; --g4: #F09A7A; --g5: #B79BD6; --g6: #9DB1AA;
       }
     }
     * { box-sizing: border-box; }
@@ -93,7 +96,29 @@
     .barra { height: 8px; margin-top: 4px; background: var(--superficie2); border-radius: 4px; overflow: hidden; }
     .barra > div { height: 100%; background: var(--acento); border-radius: 4px; }
     .resumen th { font-weight: 400; }
+    .resumen tr.sub th { font-weight: 400; color: var(--suave); padding-left: 12px; white-space: pre-wrap; }
     .resumen { margin: 16px 0; }
+
+    /* Gráficas */
+    .grafica { display: flex; flex-direction: column; align-items: center; gap: 12px; margin: 8px 0 16px; }
+    .dona { width: 11rem; height: 11rem; transform: rotate(0deg); }
+    .leyenda { list-style: none; padding: 0; margin: 0; width: 100%; }
+    .leyenda li { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--superficie2); }
+    .leyenda .muestra { width: 18px; height: 18px; border-radius: 4px; flex: none; }
+    .leyenda .etq { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+    .leyenda small { color: var(--suave); font-size: 1.125rem; }
+    .leyenda .val { font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .barras { list-style: none; padding: 0; margin: 8px 0; }
+    .barras li { padding: 8px 0; border-bottom: 1px solid var(--superficie2); }
+    .barras-cab { display: flex; justify-content: space-between; gap: 12px; }
+    .barras-cab span { white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .estado-texto { display: block; margin-top: 4px; font-weight: 600; }
+    .estado-ok { color: var(--ok); }
+    .estado-aviso { color: var(--atencion); }
+    .estado-mal { color: var(--error); }
+    .barra > div.estado-ok { background: var(--ok); }
+    .barra > div.estado-aviso { background: var(--atencion); }
+    .barra > div.estado-mal { background: var(--error); }
     .resumen caption { text-align: left; font-weight: 700; padding: 4px 0; }
 
     /* Listas */
@@ -125,7 +150,8 @@
     .baldosa.mas { background: transparent; border: 2px dashed var(--borde); }
     fieldset { border: 0; padding: 0; margin: 0; }
     .radio { display: flex; align-items: center; gap: 12px; min-height: 48px; font-weight: 400; margin: 0; }
-    .radio input { width: 24px; height: 24px; }
+    .radio input[type=checkbox], .radio input[type=radio] { width: 24px; height: 24px; flex: none; }
+    .radio input[type=text] { flex: 1; min-width: 0; }
 
     /* Campo táctil: fila con etiqueta a la izquierda y valor a la derecha */
     .campo-toque {
@@ -140,6 +166,10 @@
 
     /* Registro inicial */
     .progreso { margin: 4px 0 12px; }
+    .foto-meta { width: 100%; max-height: 200px; object-fit: cover; border-radius: 12px; margin-bottom: 8px; display: block; }
+    .foto-previa { width: 100%; max-height: 220px; object-fit: cover; border-radius: 12px; margin: 8px 0; display: block; }
+    .miniatura { width: 48px; height: 48px; border-radius: 10px; object-fit: cover; flex: none; }
+    .frase { font-style: italic; margin: 4px 0 8px; }
     .progreso-barra { height: 8px; background: var(--superficie2); border-radius: 4px; overflow: hidden; }
     .progreso-barra > div { height: 100%; background: var(--acento); }
     .progreso p { margin: 6px 0 0; color: var(--suave); font-weight: 600; }

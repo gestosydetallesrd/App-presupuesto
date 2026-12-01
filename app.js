@@ -26,6 +26,8 @@ function etiquetaCuenta(c) {
   switch (c.subtipo) {
     case "ahorros":
       return "Cuenta de ahorros";
+    case "inversiones":
+      return "Inversiones";
     case "corriente":
       return "Cuenta corriente";
     case "transferencias":
@@ -80,6 +82,47 @@ function calcularSaldo(e) {
     return [...calcularSaldosPorCuenta(e).values()].reduce((s, v) => s + v, 0);
   }
   return (e.config.saldoInicial ?? 0) + todosLosEfectos(e).reduce((s, [, v]) => s + v, 0);
+}
+function calcularDescuento(bruto, d) {
+  return d.tipo === "porcentaje" ? Math.round(bruto * d.valor / 1e4) : d.valor;
+}
+function totalDescuentos(bruto, ds) {
+  return ds.reduce((s, d) => s + calcularDescuento(bruto, d), 0);
+}
+function calcularNeto(bruto, ds) {
+  return Math.max(bruto - totalDescuentos(bruto, ds), 0);
+}
+var DESCUENTOS_BASE = [
+  { clave: "sfs", nombre: "Seguro de salud (SFS)", tipo: "porcentaje", valor: 304 },
+  { clave: "afp", nombre: "Pensi\xF3n (AFP)", tipo: "porcentaje", valor: 287 },
+  { clave: "isr", nombre: "Impuesto sobre la renta (ISR)", tipo: "monto", valor: 0 },
+  { clave: "complementario", nombre: "Seguro complementario", tipo: "monto", valor: 0 },
+  { clave: "vida", nombre: "Seguro de vida", tipo: "monto", valor: 0 },
+  { clave: "prestamo", nombre: "Pr\xE9stamo descontado de la n\xF3mina", tipo: "monto", valor: 0, esPrestamo: true }
+];
+function prestamosDeNomina(fuentes) {
+  return fuentes.flatMap(
+    (f) => (f.descuentos ?? []).filter((d) => d.esPrestamo).map((d) => ({ fuente: f.nombre, nombre: d.nombre, montoCentavos: calcularDescuento(f.brutoCentavos ?? 0, d) }))
+  );
+}
+function cuentaCuentaParaLibre(c) {
+  return c.incluirEnLibre ?? c.subtipo !== "inversiones";
+}
+function calcularSaldoLibre(e) {
+  const cuentas = e.cuentas ?? [];
+  if (cuentas.length === 0) return calcularSaldo(e);
+  const saldos = calcularSaldosPorCuenta(e);
+  return cuentas.filter(cuentaCuentaParaLibre).reduce((s, c) => s + (saldos.get(c.id) ?? 0), 0);
+}
+function repartirQuincena(mensual) {
+  const primera = Math.ceil(mensual / 2);
+  return [primera, mensual - primera];
+}
+function montoDelCobro(f, fecha2) {
+  if (f.frecuencia === "quincenal" && f.montosQuincena) {
+    return Number(fecha2.slice(8)) <= 15 ? f.montosQuincena[0] : f.montosQuincena[1];
+  }
+  return f.montoCentavos;
 }
 function siguienteCobro(f, hoy) {
   if (f.frecuencia === "irregular" || !f.proximoCobro) return void 0;
@@ -139,24 +182,26 @@ function calcularApartados(apartados, fechaLimite) {
   return apartados.reduce((s, a) => s + calcularReservaApartado(a, fechaLimite), 0);
 }
 function calcularLibre(e, hoy) {
-  const saldo = calcularSaldo(e);
+  const saldo = calcularSaldoLibre(e);
+  const saldoTotal = calcularSaldo(e);
   const pendientes = calcularPendientes(e.pendientes, e.config.fechaLimite, hoy);
   const tarjetaPorPagar = calcularPorPagar(e.movimientos, "tarjeta");
   const fiadoPorPagar = calcularPorPagar(e.movimientos, "fiado");
   const apartados = calcularApartados(e.apartados, e.config.fechaLimite);
   const libre = saldo - pendientes - tarjetaPorPagar - fiadoPorPagar - apartados;
-  const dias = diasHastaLimite(hoy, e.config.fechaLimite);
+  const dias2 = diasHastaLimite(hoy, e.config.fechaLimite);
   return {
     saldo,
+    saldoTotal,
     pendientes,
     tarjetaPorPagar,
     fiadoPorPagar,
     apartados,
     libre,
     faltan: libre < 0 ? -libre : 0,
-    fechaVencida: dias === null,
-    dias,
-    guiaDiaria: dias !== null && libre > 0 ? Math.floor(libre / dias) : null
+    fechaVencida: dias2 === null,
+    dias: dias2,
+    guiaDiaria: dias2 !== null && libre > 0 ? Math.floor(libre / dias2) : null
   };
 }
 
@@ -181,9 +226,9 @@ var dos = (n) => String(n).padStart(2, "0");
 function fechaLocal(d = /* @__PURE__ */ new Date()) {
   return `${d.getFullYear()}-${dos(d.getMonth() + 1)}-${dos(d.getDate())}`;
 }
-function sumarDias(f, dias) {
+function sumarDias(f, dias2) {
   const [a, m, d] = f.split("-").map(Number);
-  const r = new Date(Date.UTC(a, m - 1, d + dias));
+  const r = new Date(Date.UTC(a, m - 1, d + dias2));
   return `${r.getUTCFullYear()}-${dos(r.getUTCMonth() + 1)}-${dos(r.getUTCDate())}`;
 }
 function siguienteFechaDelMes(dia, hoy) {
@@ -197,9 +242,21 @@ function siguienteFechaDelMes(dia, hoy) {
   const r = new Date(candidato);
   return `${r.getUTCFullYear()}-${dos(r.getUTCMonth() + 1)}-${dos(r.getUTCDate())}`;
 }
+function parsearPorcentaje(texto2) {
+  const t = texto2.replace("%", "").replace(/\s+/g, "");
+  if (!/^\d+(\.\d{1,2})?$/.test(t)) return null;
+  const [enteros, decimales = ""] = t.split(".");
+  const bp = Number(enteros) * 100 + Number(decimales.padEnd(2, "0"));
+  return bp >= 1 && bp <= 1e4 ? bp : null;
+}
 
 // src/estado.ts
 var CATEGORIAS_BASE = ["Comida", "Transporte", "Casa", "Alquiler", "Luz", "Internet", "Celular", "Servicios", "Otro"];
+var SUBCATEGORIAS_BASE = {
+  Comida: ["Supermercado", "Restaurantes", "Delivery"],
+  Transporte: ["Combustible", "Pasajes", "Mantenimiento"]
+};
+var subcategoriasBase = () => Object.fromEntries(Object.entries(SUBCATEGORIAS_BASE).map(([k, v]) => [k, [...v]]));
 function crearDatosVacios(hoy) {
   return {
     config: { fechaLimite: sumarDias(hoy, 14), inicioCompleto: false },
@@ -211,6 +268,8 @@ function crearDatosVacios(hoy) {
     fuentes: [],
     deudas: [],
     categorias: [...CATEGORIAS_BASE],
+    subcategorias: subcategoriasBase(),
+    categoriasPareja: [],
     diasSinGasto: []
   };
 }
@@ -254,8 +313,19 @@ function validarPagosCredito(movs) {
     }
   }
 }
-function sinMarca(dias, fecha2) {
-  return dias.filter((f) => f !== fecha2);
+function sinMarca(dias2, fecha2) {
+  return dias2.filter((f) => f !== fecha2);
+}
+var AMBITOS = ["personal", "pareja"];
+function validarAmbito(a) {
+  if (a !== void 0 && !AMBITOS.includes(a)) throw new Error("El \xE1mbito debe ser personal o de pareja.");
+}
+function validarSubcategoria(categoria, sub2) {
+  if (sub2 === void 0) return;
+  if (!categoria) throw new Error("Para usar una subcategor\xEDa, elige primero la categor\xEDa.");
+  const n = sub2.trim();
+  if (!n) throw new Error("Escribe un nombre.");
+  if (n.length > 30) throw new Error("El nombre es muy largo (m\xE1ximo 30 letras).");
 }
 function validarCuentaDeGasto(d, medio, cuentaId) {
   if (cuentaId === void 0) return;
@@ -267,6 +337,8 @@ function agregarGasto(d, g) {
   idLibre(d.movimientos, g.id);
   validarReferencia(d, g.medio, g.referencia);
   validarCuentaDeGasto(d, g.medio, g.cuentaId);
+  validarAmbito(g.ambito);
+  validarSubcategoria(g.categoria, g.subcategoria);
   const m = {
     id: g.id,
     tipo: "gasto",
@@ -274,6 +346,8 @@ function agregarGasto(d, g) {
     fecha: g.fecha,
     medio: g.medio,
     ...g.categoria ? { categoria: g.categoria } : {},
+    ...g.subcategoria?.trim() ? { subcategoria: g.subcategoria.trim() } : {},
+    ...g.ambito ? { ambito: g.ambito } : {},
     ...g.referencia ? { referencia: g.referencia } : {},
     ...g.cuentaId ? { cuentaId: g.cuentaId } : {}
   };
@@ -285,9 +359,14 @@ function editarGasto(d, id, cambios) {
   const nuevo = { ...actual, ...cambios };
   if ("medio" in cambios && !("referencia" in cambios)) delete nuevo.referencia;
   if ("medio" in cambios && !("cuentaId" in cambios) && nuevo.medio !== "efectivo") delete nuevo.cuentaId;
+  if ("categoria" in cambios && cambios.categoria !== actual.categoria && !("subcategoria" in cambios)) delete nuevo.subcategoria;
   if (!nuevo.categoria) delete nuevo.categoria;
+  if (!nuevo.subcategoria) delete nuevo.subcategoria;
+  if (!nuevo.ambito) delete nuevo.ambito;
   if (!nuevo.referencia) delete nuevo.referencia;
   if (!nuevo.cuentaId) delete nuevo.cuentaId;
+  validarAmbito(nuevo.ambito);
+  validarSubcategoria(nuevo.categoria, nuevo.subcategoria);
   validarMonto(nuevo.montoCentavos);
   validarReferencia(d, nuevo.medio ?? "efectivo", nuevo.referencia);
   validarCuentaDeGasto(d, nuevo.medio ?? "efectivo", nuevo.cuentaId);
@@ -431,8 +510,19 @@ function pagarMixto(d, p) {
   if (pend && pend.clase !== "deudaAnterior") throw new Error("Ese pendiente no es deuda anterior de tarjeta.");
   return pagarCredito(marcarPagado(d, p.pendienteId, p.hoy, p.idSiguiente, p.pago.cuentaId), p.pago);
 }
+var MAX_IMAGEN = 25e4;
+var MAX_FRASE = 80;
+var RECORDATORIOS = ["diario", "semanal", "mensual", "nunca"];
+var imagenValida = (x) => typeof x === "string" && x.length <= MAX_IMAGEN && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]*$/.test(x);
+function validarImagen(x) {
+  if (x !== void 0 && !imagenValida(x)) throw new Error("La imagen no es v\xE1lida o pesa demasiado.");
+}
 function validarApartado(a) {
   validarMonto(a.monto);
+  validarImagen(a.imagen);
+  if (a.frase !== void 0 && (typeof a.frase !== "string" || a.frase.length > MAX_FRASE)) throw new Error(`La frase puede tener hasta ${MAX_FRASE} caracteres.`);
+  if (a.recordatorio !== void 0 && !RECORDATORIOS.includes(a.recordatorio)) throw new Error("La frecuencia del recordatorio no es v\xE1lida.");
+  if (a.ultimoRecordatorio !== void 0) validarFecha(a.ultimoRecordatorio);
   if (!Number.isSafeInteger(a.ahorrado) || a.ahorrado < 0) throw new Error("Lo ahorrado no puede ser negativo.");
   if (a.aportesRestantes !== void 0 && (!Number.isInteger(a.aportesRestantes) || a.aportesRestantes < 0)) {
     throw new Error("Los aportes restantes deben ser un n\xFAmero entero, 0 o m\xE1s.");
@@ -454,8 +544,18 @@ function editarApartado(d, id, cambios) {
   const nuevo = { ...actual, ...cambios };
   if (nuevo.vence === void 0) delete nuevo.vence;
   if (nuevo.aportesRestantes === void 0) delete nuevo.aportesRestantes;
+  for (const k of ["imagen", "frase", "recordatorio", "ultimoRecordatorio"]) if (nuevo[k] === void 0) delete nuevo[k];
   validarApartado(nuevo);
   return { ...d, apartados: d.apartados.map((a) => a.id === id ? nuevo : a) };
+}
+function aportarMeta(d, id, monto) {
+  const a = d.apartados.find((x) => x.id === id);
+  if (!a || a.tipo !== "meta") throw new Error("No se encontr\xF3 esa meta.");
+  validarMonto(monto);
+  return editarApartado(d, id, { ahorrado: Math.min(a.monto, a.ahorrado + monto) });
+}
+function marcarRecordatorioVisto(d, id, hoy) {
+  return editarApartado(d, id, { ultimoRecordatorio: hoy });
 }
 function borrarApartado(d, id) {
   if (!d.apartados.some((a) => a.id === id)) throw new Error("No se encontr\xF3 ese apartado.");
@@ -544,10 +644,11 @@ var mismoNombre = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 function validarSaldoInicial(c) {
   if (!Number.isSafeInteger(c) || c < 0) throw new Error("El dinero que tienes en la cuenta debe ser 0 o m\xE1s.");
 }
-var SUBTIPOS = ["ahorros", "corriente", "transferencias", "otro"];
+var SUBTIPOS = ["ahorros", "inversiones", "corriente", "transferencias", "otro"];
 function agregarCuenta(d, c) {
   validarNombre(c.nombre);
   if (c.subtipo !== void 0 && !SUBTIPOS.includes(c.subtipo)) throw new Error("El tipo de cuenta no es v\xE1lido.");
+  validarAmbito(c.ambito);
   validarSaldoInicial(c.saldoInicialCentavos);
   idLibre(d.cuentas, c.id);
   if (d.cuentas.some((x) => mismoNombre(x.nombre, c.nombre))) throw new Error("Ya tienes una cuenta con ese nombre.");
@@ -556,6 +657,8 @@ function agregarCuenta(d, c) {
     nombre: c.nombre.trim(),
     tipo: c.tipo,
     subtipo: c.subtipo,
+    incluirEnLibre: c.incluirEnLibre,
+    ambito: c.ambito,
     banco: c.banco?.trim() || void 0,
     saldoInicial: c.saldoInicialCentavos
   });
@@ -570,7 +673,12 @@ function editarCuenta(d, id, cambios) {
   const saldoInicial = cambios.saldoInicialCentavos ?? actual.saldoInicial;
   validarSaldoInicial(saldoInicial);
   const banco = "banco" in cambios ? cambios.banco?.trim() || void 0 : actual.banco;
-  const nueva = sinIndefinidos({ ...actual, nombre, banco, saldoInicial });
+  const incluirEnLibre = "incluirEnLibre" in cambios ? cambios.incluirEnLibre : actual.incluirEnLibre;
+  validarAmbito(cambios.ambito);
+  const ambito = "ambito" in cambios ? cambios.ambito : actual.ambito;
+  validarImagen(cambios.imagen);
+  const imagen2 = "imagen" in cambios ? cambios.imagen : actual.imagen;
+  const nueva = sinIndefinidos({ ...actual, nombre, banco, saldoInicial, incluirEnLibre, ambito, imagen: imagen2 });
   return { ...d, cuentas: d.cuentas.map((c) => c.id === id ? nueva : c) };
 }
 function borrarCuenta(d, id) {
@@ -612,6 +720,24 @@ function validarFuente(f) {
   if (!FRECUENCIAS.includes(f.frecuencia)) throw new Error("Elige cada cu\xE1nto cobras.");
   if (f.montoCentavos !== void 0) validarMonto(f.montoCentavos);
   if (f.proximoCobro !== void 0) validarFecha(f.proximoCobro);
+  if (f.montoMensualCentavos !== void 0) validarMonto(f.montoMensualCentavos);
+  if (f.montosQuincena !== void 0) {
+    if (f.frecuencia !== "quincenal") throw new Error("Los montos por quincena solo aplican a un ingreso quincenal.");
+    if (!Array.isArray(f.montosQuincena) || f.montosQuincena.length !== 2) throw new Error("Escribe el monto de las dos quincenas.");
+    f.montosQuincena.forEach(validarMonto);
+  }
+  if (f.brutoCentavos !== void 0) validarMonto(f.brutoCentavos);
+  if (f.descuentos !== void 0) {
+    if (f.brutoCentavos === void 0) throw new Error("Escribe tu sueldo bruto para poder descontar.");
+    if (new Set(f.descuentos.map((x) => x.id)).size !== f.descuentos.length) throw new Error("Hay descuentos repetidos.");
+    for (const x of f.descuentos) {
+      validarNombre(x.nombre);
+      if (x.tipo !== "porcentaje" && x.tipo !== "monto") throw new Error("El tipo de descuento no es v\xE1lido.");
+      if (!Number.isSafeInteger(x.valor) || x.valor <= 0) throw new Error("Cada descuento debe ser mayor que cero.");
+      if (x.tipo === "porcentaje" && x.valor > 1e4) throw new Error("Un porcentaje no puede pasar de 100.");
+    }
+    if (totalDescuentos(f.brutoCentavos, f.descuentos) > f.brutoCentavos) throw new Error("Los descuentos son m\xE1s que tu sueldo.");
+  }
 }
 function agregarFuente(d, f) {
   validarFuente(f);
@@ -625,6 +751,12 @@ function editarFuente(d, id, cambios) {
   validarFuente(nueva);
   nueva.nombre = nueva.nombre.trim();
   return { ...d, fuentes: d.fuentes.map((f) => f.id === id ? nueva : f) };
+}
+function agregarOtroIngreso(d, id, nombre) {
+  const n = nombre.trim();
+  validarNombre(n);
+  if (d.fuentes.some((f) => f.nombre.trim().toLowerCase() === n.toLowerCase())) throw new Error("Ya tienes un ingreso con ese nombre.");
+  return agregarFuente(d, { id, nombre: n, tipo: "otro", frecuencia: "irregular" });
 }
 function borrarFuente(d, id) {
   if (!d.fuentes.some((f) => f.id === id)) throw new Error("No se encontr\xF3 esa fuente de ingreso.");
@@ -753,16 +885,62 @@ function agregarCategoria(d, nombre) {
 function renombrarCategoria(d, viejo, nuevo) {
   if (!d.categorias.includes(viejo)) throw new Error("No se encontr\xF3 esa categor\xEDa.");
   const n = validarCategoria(d, nuevo, viejo);
+  const subcategorias = { ...d.subcategorias };
+  if (viejo in subcategorias) {
+    subcategorias[n] = subcategorias[viejo];
+    delete subcategorias[viejo];
+  }
   return {
     ...d,
     categorias: d.categorias.map((c) => c === viejo ? n : c),
+    subcategorias,
+    categoriasPareja: d.categoriasPareja.map((c) => c === viejo ? n : c),
     movimientos: d.movimientos.map((m) => m.categoria === viejo ? { ...m, categoria: n } : m)
   };
 }
 function borrarCategoria(d, nombre) {
   if (!d.categorias.includes(nombre)) throw new Error("No se encontr\xF3 esa categor\xEDa.");
   if (d.categorias.length === 1) throw new Error("Debe quedar al menos una categor\xEDa.");
-  return { ...d, categorias: d.categorias.filter((c) => c !== nombre) };
+  const subcategorias = { ...d.subcategorias };
+  delete subcategorias[nombre];
+  return { ...d, categorias: d.categorias.filter((c) => c !== nombre), subcategorias, categoriasPareja: d.categoriasPareja.filter((c) => c !== nombre) };
+}
+function validarSub(d, categoria, nombre, excepto) {
+  if (!d.categorias.includes(categoria)) throw new Error("No se encontr\xF3 esa categor\xEDa.");
+  const n = nombre.trim();
+  if (!n) throw new Error("Escribe un nombre.");
+  if (n.length > 30) throw new Error("El nombre es muy largo (m\xE1ximo 30 letras).");
+  if ((d.subcategorias[categoria] ?? []).some((x) => x !== excepto && mismoNombre(x, n))) throw new Error("Esa subcategor\xEDa ya existe.");
+  return n;
+}
+function agregarSubcategoria(d, categoria, nombre) {
+  const n = validarSub(d, categoria, nombre);
+  return { ...d, subcategorias: { ...d.subcategorias, [categoria]: [...d.subcategorias[categoria] ?? [], n] } };
+}
+function renombrarSubcategoria(d, categoria, viejo, nuevo) {
+  if (!(d.subcategorias[categoria] ?? []).includes(viejo)) throw new Error("No se encontr\xF3 esa subcategor\xEDa.");
+  const n = validarSub(d, categoria, nuevo, viejo);
+  return {
+    ...d,
+    subcategorias: { ...d.subcategorias, [categoria]: d.subcategorias[categoria].map((x) => x === viejo ? n : x) },
+    movimientos: d.movimientos.map((m) => m.categoria === categoria && m.subcategoria === viejo ? { ...m, subcategoria: n } : m)
+  };
+}
+function borrarSubcategoria(d, categoria, nombre) {
+  if (!(d.subcategorias[categoria] ?? []).includes(nombre)) throw new Error("No se encontr\xF3 esa subcategor\xEDa.");
+  return { ...d, subcategorias: { ...d.subcategorias, [categoria]: d.subcategorias[categoria].filter((x) => x !== nombre) } };
+}
+function marcarCategoriaPareja(d, categoria, pareja) {
+  if (!d.categorias.includes(categoria)) throw new Error("No se encontr\xF3 esa categor\xEDa.");
+  const sin = d.categoriasPareja.filter((c) => c !== categoria);
+  return { ...d, categoriasPareja: pareja ? [...sin, categoria] : sin };
+}
+function ambitoPorDefecto(d, o) {
+  if (!d.config.usarPareja) return "personal";
+  const cuenta = d.cuentas.find((c) => c.id === o.cuentaId) ?? cuentaPorDefecto(d.cuentas);
+  if (cuenta?.ambito === "pareja") return "pareja";
+  if (o.categoria && d.categoriasPareja.includes(o.categoria)) return "pareja";
+  return "personal";
 }
 function puedeCompletarInicio(d) {
   if (d.cuentas.length === 0) return { ok: false, error: "Agrega al menos una cuenta (puede ser Efectivo con 0)." };
@@ -808,6 +986,8 @@ function normalizarDatos(raw) {
     fuentes: Array.isArray(raw.fuentes) ? raw.fuentes : [],
     deudas: Array.isArray(raw.deudas) ? raw.deudas : [],
     categorias,
+    subcategorias: raw.subcategorias === void 0 ? {} : raw.subcategorias,
+    categoriasPareja: raw.categoriasPareja === void 0 ? [] : raw.categoriasPareja,
     diasSinGasto: Array.isArray(raw.diasSinGasto) ? raw.diasSinGasto : []
   };
 }
@@ -856,7 +1036,7 @@ async function cargar() {
     const config = await pedir(tx.objectStore("config").get("config"));
     if (!config) return null;
     const categorias = await pedir(tx.objectStore("config").get("categorias"));
-    const [movimientos, pendientes, apartados, creditos, cuentas, fuentes, deudas, dias] = await Promise.all([
+    const [movimientos, pendientes, apartados, creditos, cuentas, fuentes, deudas, dias2] = await Promise.all([
       pedir(tx.objectStore("movimientos").getAll()),
       pedir(tx.objectStore("pendientes").getAll()),
       pedir(tx.objectStore("apartados").getAll()),
@@ -876,7 +1056,7 @@ async function cargar() {
       fuentes: sinOrden(fuentes),
       deudas: sinOrden(deudas),
       categorias,
-      diasSinGasto: dias.map((d) => d.fecha)
+      diasSinGasto: dias2.map((d) => d.fecha)
     });
   } finally {
     db.close();
@@ -958,6 +1138,33 @@ function opcion(x, valores, campo2, opcional = false) {
   if (typeof x !== "string" || !valores.includes(x)) falla(`Valor no permitido en ${campo2}.`);
   return x;
 }
+function booleano(x, campo2) {
+  if (x !== void 0 && typeof x !== "boolean") falla(`Valor inv\xE1lido en ${campo2}.`);
+  return x;
+}
+function quincenas(x) {
+  if (x === void 0) return void 0;
+  if (!Array.isArray(x) || x.length !== 2) return falla("Los montos por quincena no son v\xE1lidos.");
+  return [entero(x[0], "primera quincena", 1), entero(x[1], "segunda quincena", 1)];
+}
+function descuentos(x) {
+  if (x === void 0) return void 0;
+  return lista(x, "descuentos").map((d) => {
+    const tipo = opcion(d.tipo, ["porcentaje", "monto"], "tipo de descuento");
+    const valor = entero(d.valor, "valor del descuento", 1, false, tipo === "porcentaje" ? 1e4 : Number.MAX_SAFE_INTEGER);
+    return sinVacios({ id: texto(d.id, "id del descuento"), nombre: texto(d.nombre, "nombre del descuento"), tipo, valor, esPrestamo: booleano(d.esPrestamo, "pr\xE9stamo de n\xF3mina") });
+  });
+}
+function imagen(x) {
+  if (x === void 0) return void 0;
+  if (!imagenValida(x)) falla("Una imagen del respaldo no es v\xE1lida.");
+  return x;
+}
+function frase(x) {
+  if (x === void 0) return void 0;
+  if (typeof x !== "string" || x.length > MAX_FRASE) falla("Una frase del respaldo no es v\xE1lida.");
+  return x;
+}
 function lista(x, campo2) {
   if (!Array.isArray(x) || x.some((e) => !esObjeto(e))) falla(`${campo2} no es una lista v\xE1lida.`);
   return x;
@@ -982,6 +1189,7 @@ function validarDatos(x) {
     fechaLimite: fecha(c.fechaLimite, "fecha l\xEDmite"),
     inicioCompleto: c.inicioCompleto,
     pasoInicio: entero(c.pasoInicio, "paso del registro inicial", 1, true, 4),
+    usarPareja: booleano(c.usarPareja, "usar pareja"),
     ultimoRespaldo: fecha(c.ultimoRespaldo, "fecha del \xFAltimo respaldo", true)
   });
   const movimientos = lista(x.movimientos, "movimientos").map(
@@ -991,6 +1199,8 @@ function validarDatos(x) {
       montoCentavos: entero(m.montoCentavos, "monto", 1),
       fecha: fecha(m.fecha, "fecha de movimiento"),
       categoria: texto(m.categoria, "categor\xEDa", true),
+      subcategoria: texto(m.subcategoria, "subcategor\xEDa", true),
+      ambito: opcion(m.ambito, ["personal", "pareja"], "\xE1mbito", true),
       medio: opcion(m.medio, MEDIOS, "medio", true),
       referencia: texto(m.referencia, "referencia", true),
       cuentaId: texto(m.cuentaId, "cuenta", true),
@@ -1030,7 +1240,11 @@ function validarDatos(x) {
       ahorrado: entero(a.ahorrado, "ahorrado", 0),
       aportePeriodo: entero(a.aportePeriodo, "aporte", 0, true),
       aportesRestantes: entero(a.aportesRestantes, "aportes restantes", 0, true),
-      vence: fecha(a.vence, "vencimiento del apartado", true)
+      vence: fecha(a.vence, "vencimiento del apartado", true),
+      imagen: imagen(a.imagen),
+      frase: frase(a.frase),
+      recordatorio: opcion(a.recordatorio, RECORDATORIOS, "frecuencia del recordatorio", true),
+      ultimoRecordatorio: fecha(a.ultimoRecordatorio, "\xFAltimo recordatorio", true)
     })
   );
   const cuentas = lista(x.cuentas, "cuentas").map(
@@ -1038,8 +1252,11 @@ function validarDatos(x) {
       id: texto(c2.id, "id de cuenta"),
       nombre: texto(c2.nombre, "nombre de la cuenta"),
       tipo: opcion(c2.tipo, ["efectivo", "banco"], "tipo de cuenta"),
-      subtipo: opcion(c2.subtipo, ["ahorros", "corriente", "transferencias", "otro"], "tipo de cuenta", true),
+      subtipo: opcion(c2.subtipo, ["ahorros", "inversiones", "corriente", "transferencias", "otro"], "tipo de cuenta", true),
+      incluirEnLibre: booleano(c2.incluirEnLibre, "incluir en el libre"),
+      ambito: opcion(c2.ambito, ["personal", "pareja"], "\xE1mbito de la cuenta", true),
       banco: texto(c2.banco, "banco", true),
+      imagen: imagen(c2.imagen),
       saldoInicial: entero(c2.saldoInicial, "dinero inicial de la cuenta", 0)
     })
   );
@@ -1050,7 +1267,11 @@ function validarDatos(x) {
       tipo: opcion(f.tipo, ["sueldo", "propio", "otro"], "tipo de fuente"),
       montoCentavos: entero(f.montoCentavos, "monto de la fuente", 1, true),
       frecuencia: opcion(f.frecuencia, ["semanal", "quincenal", "mensual", "irregular"], "frecuencia"),
-      proximoCobro: fecha(f.proximoCobro, "pr\xF3ximo cobro", true)
+      proximoCobro: fecha(f.proximoCobro, "pr\xF3ximo cobro", true),
+      montoMensualCentavos: entero(f.montoMensualCentavos, "monto mensual", 1, true),
+      montosQuincena: quincenas(f.montosQuincena),
+      brutoCentavos: entero(f.brutoCentavos, "sueldo bruto", 1, true),
+      descuentos: descuentos(f.descuentos)
     })
   );
   const deudas = lista(x.deudas, "deudas").map(
@@ -1069,6 +1290,17 @@ function validarDatos(x) {
   }
   const categorias = x.categorias;
   if (new Set(categorias.map((c2) => c2.trim().toLowerCase())).size !== categorias.length) falla("Hay categor\xEDas repetidas.");
+  const subRaw = x.subcategorias;
+  if (!esObjeto(subRaw)) falla("Las subcategor\xEDas no son v\xE1lidas.");
+  const subcategorias = {};
+  for (const [cat, lst] of Object.entries(subRaw)) {
+    if (!Array.isArray(lst) || lst.some((v) => typeof v !== "string" || !v.trim() || v.length > 30)) falla("Las subcategor\xEDas no son v\xE1lidas.");
+    const l = lst;
+    if (new Set(l.map((v) => v.trim().toLowerCase())).size !== l.length) falla("Hay subcategor\xEDas repetidas.");
+    subcategorias[cat] = l;
+  }
+  if (!Array.isArray(x.categoriasPareja) || x.categoriasPareja.some((v) => typeof v !== "string")) falla("Las categor\xEDas de pareja no son v\xE1lidas.");
+  const categoriasPareja = x.categoriasPareja;
   if (categorias.length === 0) falla("Debe haber al menos una categor\xEDa.");
   if (!Array.isArray(x.diasSinGasto)) falla("diasSinGasto no es una lista.");
   const diasSinGasto = x.diasSinGasto.map((f) => fecha(f, "d\xEDa sin gasto"));
@@ -1078,6 +1310,11 @@ function validarDatos(x) {
   idsUnicos(apartados, "apartados");
   idsUnicos(cuentas, "cuentas");
   idsUnicos(fuentes, "fuentes de ingreso");
+  if (fuentes.some((f) => f.montosQuincena && f.frecuencia !== "quincenal")) falla("Los montos por quincena solo aplican a ingresos quincenales.");
+  for (const f of fuentes) {
+    if (f.descuentos && f.brutoCentavos === void 0) falla("Hay descuentos sin sueldo bruto.");
+    if (f.descuentos && f.brutoCentavos !== void 0 && totalDescuentos(f.brutoCentavos, f.descuentos) > f.brutoCentavos) falla("Los descuentos son m\xE1s que el sueldo.");
+  }
   idsUnicos(deudas, "deudas");
   if (new Set(cuentas.map((c2) => c2.nombre.trim().toLowerCase())).size !== cuentas.length) falla("Hay cuentas con el mismo nombre.");
   if (config.inicioCompleto !== false && cuentas.length === 0) falla("Falta al menos una cuenta.");
@@ -1113,7 +1350,10 @@ function validarDatos(x) {
   } catch {
     falla("Los pagos de tarjeta o fiado superan lo comprado.");
   }
-  return { config, movimientos, pendientes, apartados, creditos, cuentas, fuentes, deudas, categorias, diasSinGasto };
+  return { config, movimientos, pendientes, apartados, creditos, cuentas, fuentes, deudas, categorias, subcategorias, categoriasPareja, diasSinGasto };
+}
+function conCamposNuevos(datos) {
+  return { ...datos, subcategorias: datos.subcategorias ?? {}, categoriasPareja: datos.categoriasPareja ?? [] };
 }
 function leerRespaldo(textoJson) {
   try {
@@ -1126,7 +1366,7 @@ function leerRespaldo(textoJson) {
     if (!esObjeto(j) || j.app !== APP) return { ok: false, error: "Este archivo no es un respaldo de esta app." };
     if (j.version !== 1 && j.version !== VERSION2) return { ok: false, error: "La versi\xF3n del respaldo no es compatible." };
     if (!esObjeto(j.datos) || !esObjeto(j.datos.config)) return { ok: false, error: "No hay datos en el archivo." };
-    return { ok: true, datos: validarDatos(j.version === 1 ? normalizarDatos(j.datos) : j.datos) };
+    return { ok: true, datos: validarDatos(j.version === 1 ? normalizarDatos(j.datos) : conCamposNuevos(j.datos)) };
   } catch (e) {
     return { ok: false, error: e instanceof Invalido ? e.message : "El respaldo no es v\xE1lido." };
   }
@@ -1158,30 +1398,50 @@ function semanaDe(f) {
   return diaAFecha(n - (n + 3) % 7);
 }
 var mesDe = (f) => f.slice(0, 7);
-function resumen(d) {
+function ambitoDeCuenta(d, cuentaId) {
+  const c = d.cuentas.find((x) => x.id === cuentaId) ?? cuentaPorDefecto(d.cuentas);
+  return c?.ambito ?? "personal";
+}
+function ambitoDeMovimiento(d, m) {
+  if (m.ambito) return m.ambito;
+  if (m.tipo === "gasto" && (m.medio === "tarjeta" || m.medio === "fiado")) return "personal";
+  return ambitoDeCuenta(d, m.cuentaId);
+}
+function resumen(d, ambito) {
   const semanas = /* @__PURE__ */ new Map();
   const meses = /* @__PURE__ */ new Map();
   const periodo = (mapa, clave) => {
     let p = mapa.get(clave);
-    if (!p) mapa.set(clave, p = { clave, gastos: {}, totalGastos: 0, ingresos: 0, reembolsos: 0 });
+    if (!p) mapa.set(clave, p = { clave, gastos: {}, subgastos: {}, totalGastos: 0, ingresos: 0, reembolsos: 0 });
     return p;
   };
   const aplicar2 = (f, fn) => {
     fn(periodo(semanas, semanaDe(f)));
     fn(periodo(meses, mesDe(f)));
   };
-  const gasto = (f, categoria, monto) => aplicar2(f, (p) => {
+  const gasto = (f, categoria, monto, sub2) => aplicar2(f, (p) => {
     p.gastos[categoria] = (p.gastos[categoria] ?? 0) + monto;
     p.totalGastos += monto;
+    const s = sub2 ?? "Sin subcategor\xEDa";
+    (p.subgastos[categoria] ??= {})[s] = (p.subgastos[categoria][s] ?? 0) + monto;
   });
   for (const m of d.movimientos) {
-    if (m.tipo === "gasto") gasto(m.fecha, m.categoria ?? "Sin categor\xEDa", m.montoCentavos);
+    const esGasto = m.tipo === "gasto" || m.tipo === "sinClasificar";
+    if (esGasto && ambito && ambitoDeMovimiento(d, m) !== ambito) continue;
+    if (m.tipo === "gasto") gasto(m.fecha, m.categoria ?? "Sin categor\xEDa", m.montoCentavos, m.subcategoria);
     else if (m.tipo === "sinClasificar") gasto(m.fecha, "Sin clasificar", m.montoCentavos);
     else if (m.tipo === "ingreso") aplicar2(m.fecha, (p) => p.ingresos += m.montoCentavos);
     else if (m.tipo === "reembolso") aplicar2(m.fecha, (p) => p.reembolsos += m.montoCentavos);
   }
   for (const p of d.pendientes) {
-    if (p.pagadoEn && p.clase === "consumo") gasto(p.pagadoEn, "Pagos pendientes", p.montoCentavos);
+    if (p.pagadoEn && p.clase === "consumo" && (!ambito || ambitoDeCuenta(d, p.pagadoDesde) === ambito)) gasto(p.pagadoEn, "Pagos pendientes", p.montoCentavos);
+  }
+  for (const mapa of [semanas, meses]) {
+    for (const p of mapa.values()) {
+      for (const [cat, subs] of Object.entries(p.subgastos)) {
+        if (!Object.keys(subs).some((k) => k !== "Sin subcategor\xEDa")) delete p.subgastos[cat];
+      }
+    }
   }
   const ordenar = (m) => [...m.values()].sort((a, b) => a.clave < b.clave ? 1 : -1);
   return { semanas: ordenar(semanas), meses: ordenar(meses) };
@@ -1281,8 +1541,8 @@ function itemsDe(d) {
     let efecto = "neutro";
     if (m.tipo === "gasto") {
       efecto = "gasto";
-      titulo = m.categoria ?? "Sin categor\xEDa";
-      detalle = m.medio === "tarjeta" || m.medio === "fiado" ? credito(m.referencia) ?? (m.medio === "tarjeta" ? "Tarjeta" : "Fiado") : cuenta(m.cuentaId);
+      titulo = `${m.categoria ?? "Sin categor\xEDa"}${m.categoria && m.subcategoria ? ` \xB7 ${m.subcategoria}` : ""}`;
+      detalle = `${m.medio === "tarjeta" || m.medio === "fiado" ? credito(m.referencia) ?? (m.medio === "tarjeta" ? "Tarjeta" : "Fiado") : cuenta(m.cuentaId)}${m.ambito === "pareja" ? " \xB7 De pareja" : ""}`;
     } else if (m.tipo === "ingreso") {
       efecto = "ingreso";
       titulo = d.fuentes.find((f) => f.id === m.fuenteId)?.nombre ?? "Ingreso";
@@ -1318,16 +1578,16 @@ function movimientosDelMes(d, mes) {
   const todos = itemsDe(d);
   const delMes = todos.map((x, i) => ({ x, i })).filter(({ x }) => x.fecha.startsWith(mes));
   delMes.sort((a, b) => a.x.fecha === b.x.fecha ? b.i - a.i : a.x.fecha < b.x.fecha ? 1 : -1);
-  const dias = [];
+  const dias2 = [];
   for (const { x } of delMes) {
-    const ultimo = dias.at(-1);
+    const ultimo = dias2.at(-1);
     if (ultimo && ultimo.fecha === x.fecha) ultimo.items.push(x);
-    else dias.push({ fecha: x.fecha, items: [x] });
+    else dias2.push({ fecha: x.fecha, items: [x] });
   }
   const suma = (e) => delMes.filter(({ x }) => x.efecto === e).reduce((s, { x }) => s + x.montoCentavos, 0);
   const ingresos = suma("ingreso");
   const gastos = suma("gasto");
-  return { dias, ingresos, gastos, total: ingresos - gastos };
+  return { dias: dias2, ingresos, gastos, total: ingresos - gastos };
 }
 var PASOS_INICIO = 4;
 function pasoInicial(d) {
@@ -1350,11 +1610,11 @@ function recordatorio(d, hoy) {
   const fechas = [...d.movimientos.map((m) => m.fecha), ...d.diasSinGasto, ...d.pendientes.flatMap((p) => p.pagadoEn ? [p.pagadoEn] : [])];
   if (fechas.includes(hoy)) return null;
   const ultimo = fechas.filter((f) => f < hoy).sort().at(-1);
-  const dias = ultimo ? diaNumero(hoy) - diaNumero(ultimo) : 0;
-  if (dias >= 3) {
-    return { tipo: "atrasado", dias, texto: `Hace ${dias} d\xEDas que no registras nada. Si te cuesta recordarlo todo, usa "Ponerme al d\xEDa" y listo.` };
+  const dias2 = ultimo ? diaNumero(hoy) - diaNumero(ultimo) : 0;
+  if (dias2 >= 3) {
+    return { tipo: "atrasado", dias: dias2, texto: `Hace ${dias2} d\xEDas que no registras nada. Si te cuesta recordarlo todo, usa "Ponerme al d\xEDa" y listo.` };
   }
-  return { tipo: "hoy", dias, texto: "\xBFGastaste algo hoy? An\xF3talo, o marca que hoy no gastaste." };
+  return { tipo: "hoy", dias: dias2, texto: "\xBFGastaste algo hoy? An\xF3talo, o marca que hoy no gastaste." };
 }
 function textoDePago(d, p) {
   return opcionesDePago(d).find((o) => o.clave === claveDePago(p))?.texto ?? "";
@@ -1362,13 +1622,14 @@ function textoDePago(d, p) {
 var FORMAS_DE_PAGO = [
   { clave: "efectivo", texto: "Efectivo", descripcion: "Dinero en mano" },
   { clave: "ahorros", texto: "Cuenta de ahorros", descripcion: "D\xE9bito o transferencia" },
+  { clave: "inversiones", texto: "Inversiones", descripcion: "Dinero que no piensas gastar" },
   { clave: "corriente", texto: "Cuenta corriente", descripcion: "D\xE9bito, cheque o transferencia" },
   { clave: "transferencias", texto: "Transferencias", descripcion: "Cuenta que usas para transferir" },
   { clave: "tarjeta", texto: "Tarjeta de cr\xE9dito", descripcion: "Lo pagas despu\xE9s" },
   { clave: "otro", texto: "Otra", descripcion: "Ponle el nombre que quieras" }
 ];
 var pideBanco = (t) => t !== "efectivo" && t !== "otro";
-var PALABRA = { efectivo: "Efectivo", ahorros: "Ahorros", corriente: "Corriente", transferencias: "Transferencias", tarjeta: "Tarjeta", otro: "" };
+var PALABRA = { efectivo: "Efectivo", ahorros: "Ahorros", inversiones: "Inversiones", corriente: "Corriente", transferencias: "Transferencias", tarjeta: "Tarjeta", otro: "" };
 function nombreSugerido(t, banco) {
   if (t === "efectivo" || t === "otro") return PALABRA[t];
   return banco ? `${PALABRA[t]} ${banco}` : PALABRA[t];
@@ -1380,9 +1641,9 @@ function necesitaRespaldo(d, hoy) {
   if (!ultimo) {
     return { dias: null, texto: "Nunca has guardado un respaldo. Tus datos viven solo en este tel\xE9fono: guarda una copia en un lugar seguro." };
   }
-  const dias = diaNumero(hoy) - diaNumero(ultimo);
-  if (dias < 7) return null;
-  return { dias, texto: `Hace ${dias} d\xEDas que no haces un respaldo. Guardar una copia toma un minuto.` };
+  const dias2 = diaNumero(hoy) - diaNumero(ultimo);
+  if (dias2 < 7) return null;
+  return { dias: dias2, texto: `Hace ${dias2} d\xEDas que no haces un respaldo. Guardar una copia toma un minuto.` };
 }
 var TAMANOS_LETRA = [
   { clave: "normal", texto: "Normal", pxBase: 18 },
@@ -1391,6 +1652,90 @@ var TAMANOS_LETRA = [
 ];
 function tamanoDeLetra(clave) {
   return TAMANOS_LETRA.find((t) => t.clave === clave) ?? TAMANOS_LETRA[0];
+}
+function porcentajesEnteros(valores) {
+  const total = valores.reduce((a, b) => a + b, 0);
+  if (total <= 0) return valores.map(() => 0);
+  const exactos = valores.map((v) => v * 100 / total);
+  const base = exactos.map(Math.floor);
+  const falta = 100 - base.reduce((a, b) => a + b, 0);
+  const orden = exactos.map((e, i) => ({ i, r: e - Math.floor(e) })).sort((a, b) => b.r - a.r || a.i - b.i);
+  for (let k = 0; k < falta; k++) base[orden[k].i]++;
+  return base;
+}
+function distribucionDinero(d) {
+  const saldos = calcularSaldosPorCuenta(d);
+  const con = d.cuentas.map((c) => ({ c, valor: saldos.get(c.id) ?? 0 })).filter((x) => x.valor > 0).sort((a, b) => b.valor - a.valor);
+  const pct = porcentajesEnteros(con.map((x) => x.valor));
+  return con.map((x, i) => ({ id: x.c.id, nombre: x.c.nombre, valor: x.valor, porcentaje: pct[i], cuentaParaLibre: cuentaCuentaParaLibre(x.c) }));
+}
+function distribucionPorTipo(d) {
+  const saldos = calcularSaldosPorCuenta(d);
+  const grupos = /* @__PURE__ */ new Map();
+  for (const c of d.cuentas) {
+    const v = saldos.get(c.id) ?? 0;
+    if (v <= 0) continue;
+    const e = etiquetaCuenta(c);
+    const g = grupos.get(e) ?? { valor: 0, libre: true };
+    grupos.set(e, { valor: g.valor + v, libre: g.libre && cuentaCuentaParaLibre(c) });
+  }
+  const con = [...grupos.entries()].sort((a, b) => b[1].valor - a[1].valor);
+  const pct = porcentajesEnteros(con.map(([, g]) => g.valor));
+  return con.map(([nombre, g], i) => ({ id: nombre, nombre, valor: g.valor, porcentaje: pct[i], cuentaParaLibre: g.libre }));
+}
+function gastosPorCategoria(d, mes, max = 6) {
+  const periodo = resumen(d).meses.find((m) => m.clave === mes);
+  if (!periodo || periodo.totalGastos === 0) return { total: 0, items: [] };
+  let filas = Object.entries(periodo.gastos).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+  if (filas.length > max) {
+    const resto = filas.slice(max - 1).reduce((s, [, v]) => s + v, 0);
+    filas = [...filas.slice(0, max - 1), ["Otras", resto]];
+  }
+  const pct = porcentajesEnteros(filas.map(([, v]) => v));
+  return { total: periodo.totalGastos, items: filas.map(([categoria, valor], i) => ({ categoria, valor, porcentaje: pct[i] })) };
+}
+var dias = (n) => `${n} ${n === 1 ? "d\xEDa" : "d\xEDas"}`;
+function estadoDeuda(d, u, hoy) {
+  const cuota = d.pendientes.filter((p) => p.deudaId === u.id && !p.pagadoEn).sort((a, b) => a.vence < b.vence ? -1 : 1)[0];
+  if (!cuota) return { estado: "sinCuota", dias: null, texto: "Sin cuota registrada" };
+  const falta = diaNumero(cuota.vence) - diaNumero(hoy);
+  if (falta < 0) return { estado: "vencida", dias: -falta, texto: `Vencida hace ${dias(-falta)}` };
+  if (falta === 0) return { estado: "porVencer", dias: 0, texto: "Vence hoy" };
+  if (falta <= 7) return { estado: "porVencer", dias: falta, texto: `Vence en ${dias(falta)}` };
+  return { estado: "alDia", dias: falta, texto: `Al d\xEDa \xB7 pr\xF3ximo pago en ${dias(falta)}` };
+}
+function resumenDeudas(d, hoy) {
+  const r = { total: 0, vencidas: 0, porVencer: 0, alDia: 0, sinCuota: 0 };
+  for (const u of d.deudas) {
+    r.total += u.saldoCentavos;
+    const e = estadoDeuda(d, u, hoy).estado;
+    if (e === "vencida") r.vencidas++;
+    else r[e]++;
+  }
+  return r;
+}
+function gastosPorAmbito(d, mes) {
+  const total = (a) => resumen(d, a).meses.find((m) => m.clave === mes)?.totalGastos ?? 0;
+  return { personal: total("personal"), pareja: total("pareja") };
+}
+function tamanoReducido(ancho, alto, max) {
+  const mayor = Math.max(ancho, alto);
+  if (mayor <= max) return [ancho, alto];
+  const f = max / mayor;
+  return [Math.max(1, Math.round(ancho * f)), Math.max(1, Math.round(alto * f))];
+}
+function progresoMeta(a) {
+  const lograda = a.ahorrado >= a.monto;
+  const bruto = Math.floor(a.ahorrado * 100 / a.monto);
+  const porcentaje = lograda ? 100 : a.ahorrado > 0 ? Math.max(1, bruto) : 0;
+  return { porcentaje, falta: Math.max(0, a.monto - a.ahorrado), lograda };
+}
+var DIAS_RECORDATORIO = { diario: 1, semanal: 7, mensual: 30 };
+function metasPorRecordar(d, hoy) {
+  return d.apartados.filter((a) => {
+    if (a.tipo !== "meta" || !a.recordatorio || a.recordatorio === "nunca" || progresoMeta(a).lograda) return false;
+    return a.ultimoRecordatorio === void 0 || sumarDias(a.ultimoRecordatorio, DIAS_RECORDATORIO[a.recordatorio]) <= hoy;
+  });
 }
 
 // src/ui/base.ts
@@ -1896,6 +2241,14 @@ function pantallaAjustes(d) {
     h("p", { className: "nota" }, '"Guardar respaldo" abre las opciones del tel\xE9fono (Archivos, iCloud, correo\u2026). "Copiar como texto" sirve si lo anterior falla: p\xE9galo en Notas.'),
     h("h2", {}, "Restaurar"),
     restaurar,
+    h("h2", {}, "Pareja"),
+    h("p", { className: "nota" }, "Si compartes gastos con tu pareja, puedes marcar cada gasto como personal o de pareja y ver los totales por separado. Todo se queda en este tel\xE9fono: cada persona usa su propia app."),
+    h(
+      "label",
+      { className: "radio" },
+      h("input", { type: "checkbox", checked: !!d.config.usarPareja, onchange: (e) => void aplicar({ ...d, config: { ...d.config, usarPareja: e.target.checked } }, "Listo.").then(() => render()) }),
+      "Llevar tambi\xE9n gastos de pareja"
+    ),
     h("h2", {}, "Letra"),
     h("p", { className: "nota" }, "Tama\xF1o del texto en toda la app."),
     botonesLetra,
@@ -1946,6 +2299,59 @@ function pantallaAjustes(d) {
       "Borrar todos mis datos"
     )
   );
+}
+
+// src/ui/fotos.ts
+var LADO_MAX = 480;
+async function reducirFoto(archivo) {
+  if (!archivo.type.startsWith("image/")) throw new Error("Elige un archivo de imagen.");
+  const bmp = await createImageBitmap(archivo);
+  let lado = LADO_MAX;
+  for (let intento = 0; intento < 4; intento++, lado = Math.round(lado * 0.75)) {
+    const [w, a] = tamanoReducido(bmp.width, bmp.height, lado);
+    const lienzo = document.createElement("canvas");
+    lienzo.width = w;
+    lienzo.height = a;
+    const ctx = lienzo.getContext("2d");
+    if (!ctx) break;
+    ctx.drawImage(bmp, 0, 0, w, a);
+    const url = lienzo.toDataURL("image/jpeg", 0.72);
+    if (url.length <= MAX_IMAGEN) return url;
+  }
+  throw new Error("No se pudo reducir esa foto. Prueba con otra.");
+}
+function campoFoto(etiqueta, inicial) {
+  let actual = inicial;
+  const msg = h("p", { role: "alert", className: "error" });
+  const caja = h("div", { className: "campo" });
+  const archivo = h("input", { type: "file", accept: "image/*", hidden: true, "aria-label": etiqueta });
+  archivo.addEventListener("change", async () => {
+    const f = archivo.files?.[0];
+    archivo.value = "";
+    if (!f) return;
+    msg.textContent = "";
+    try {
+      actual = await reducirFoto(f);
+      pintar3();
+    } catch (ex) {
+      msg.textContent = ex instanceof Error ? ex.message : "No se pudo usar esa foto.";
+    }
+  });
+  const pintar3 = () => caja.replaceChildren(
+    h("p", { className: "etiqueta" }, etiqueta),
+    ...actual ? [h("img", { className: "foto-previa", src: actual, alt: "Foto elegida" })] : [],
+    h(
+      "div",
+      { className: "botones" },
+      h("button", { type: "button", onclick: () => archivo.click() }, actual ? "Cambiar foto" : "Elegir foto"),
+      ...actual ? [h("button", { type: "button", onclick: () => (actual = void 0, pintar3()) }, "Quitar foto")] : []
+    ),
+    h("p", { className: "nota" }, "La foto se queda en este tel\xE9fono. Se reduce para que ocupe poco."),
+    msg,
+    archivo
+  );
+  pintar3();
+  return { el: caja, valor: () => actual };
 }
 
 // src/ui/bancos.ts
@@ -2012,6 +2418,7 @@ function abrirAsistenteFormaPago(o) {
     const err = h("p", { role: "alert", className: "error" });
     const nombre = h("input", { type: "text", autocomplete: "off", value: nombreSugerido(tipo, banco) });
     const saldo = campoMonto();
+    const incluir = h("input", { type: "checkbox", checked: tipo !== "inversiones" });
     const corte = h("input", { type: "text", inputMode: "numeric" });
     const pago = h("input", { type: "text", inputMode: "numeric" });
     const dia = (t) => t.trim() === "" ? void 0 : Number(t.trim());
@@ -2034,6 +2441,7 @@ function abrirAsistenteFormaPago(o) {
             tipo: tipo === "efectivo" ? "efectivo" : "banco",
             subtipo: tipo === "efectivo" ? void 0 : tipo,
             banco,
+            incluirEnLibre: incluir.checked,
             saldoInicialCentavos: m
           });
           forma = { tipo: "cuenta", cuentaId: id };
@@ -2051,7 +2459,7 @@ function abrirAsistenteFormaPago(o) {
         "form",
         { onsubmit: (e) => (e.preventDefault(), void guardar2()) },
         campo("Nombre", nombre, "Ponle el nombre que quieras."),
-        tipo === "tarjeta" ? h("div", {}, campo("D\xEDa de corte (1 a 31, opcional)", corte), campo("D\xEDa l\xEDmite de pago (1 a 31, opcional)", pago)) : campo("\xBFCu\xE1nto tienes ahora?", conSigno(saldo), "Puedes dejarlo en 0."),
+        tipo === "tarjeta" ? h("div", {}, campo("D\xEDa de corte (1 a 31, opcional)", corte), campo("D\xEDa l\xEDmite de pago (1 a 31, opcional)", pago)) : h("div", {}, campo("\xBFCu\xE1nto tienes ahora?", conSigno(saldo), "Puedes dejarlo en 0."), h("label", { className: "radio" }, incluir, "Contar este dinero en mi libre")),
         err,
         h("button", { type: "submit", className: "primario" }, "Guardar"),
         h("button", { type: "button", onclick: () => pideBanco(tipo) ? paso2() : paso1() }, "Atr\xE1s")
@@ -2062,6 +2470,70 @@ function abrirAsistenteFormaPago(o) {
   paso1();
 }
 
+// src/ui/graficas.ts
+var NS = "http://www.w3.org/2000/svg";
+var COLORES = ["var(--g1)", "var(--g2)", "var(--g3)", "var(--g4)", "var(--g5)", "var(--g6)"];
+function dona(porciones, titulo) {
+  const total = porciones.reduce((s, p) => s + p.valor, 0);
+  const resumen2 = `${titulo}. ${porciones.map((p) => `${p.etiqueta}: ${formatearMonto(p.valor)}, ${p.porcentaje} por ciento`).join(". ")}.`;
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "0 0 42 42");
+  svg.setAttribute("class", "dona");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", resumen2);
+  const R = 15.915494309189533;
+  const circulo = (color, dash, offset) => {
+    const c = document.createElementNS(NS, "circle");
+    c.setAttribute("cx", "21");
+    c.setAttribute("cy", "21");
+    c.setAttribute("r", String(R));
+    c.setAttribute("fill", "none");
+    c.setAttribute("stroke", color);
+    c.setAttribute("stroke-width", "6");
+    c.setAttribute("stroke-dasharray", `${dash} ${100 - dash}`);
+    c.setAttribute("stroke-dashoffset", String(offset));
+    return c;
+  };
+  svg.append(circulo("var(--fondo)", 100, 0));
+  let acumulado = 0;
+  porciones.forEach((p, i) => {
+    const pct = total > 0 ? p.valor / total * 100 : 0;
+    const hueco = porciones.length > 1 ? Math.min(0.6, pct / 3) : 0;
+    svg.append(circulo(COLORES[i % COLORES.length], Math.max(pct - hueco, 0), 25 - acumulado));
+    acumulado += pct;
+  });
+  const leyenda = h(
+    "ul",
+    { className: "leyenda" },
+    ...porciones.map(
+      (p, i) => h(
+        "li",
+        {},
+        h("span", { className: "muestra", "aria-hidden": "true", style: `background:${COLORES[i % COLORES.length]}` }),
+        h("span", { className: "etq" }, p.etiqueta, p.nota && h("small", {}, p.nota)),
+        h("span", { className: "val" }, `${formatearMonto(p.valor)} \xB7 ${p.porcentaje} %`)
+      )
+    )
+  );
+  return h("div", { className: "grafica" }, svg, leyenda);
+}
+function barras(filas) {
+  const mayor = Math.max(1, ...filas.map((f) => f.valor));
+  return h(
+    "ul",
+    { className: "barras" },
+    ...filas.map(
+      (f) => h(
+        "li",
+        {},
+        h("div", { className: "barras-cab" }, h("strong", {}, f.etiqueta), h("span", {}, formatearMonto(f.valor))),
+        h("div", { className: "barra", "aria-hidden": "true" }, h("div", { className: f.estado ? `estado-${f.estado}` : "", style: `width:${Math.max(3, Math.round(f.valor / mayor * 100))}%` })),
+        f.detalle ? h("span", { className: `estado-texto${f.estado ? ` estado-${f.estado}` : ""}` }, f.detalle) : null
+      )
+    )
+  );
+}
+
 // src/ui/cuentas.ts
 function pantallaCuentas(d) {
   const saldos = calcularSaldosPorCuenta(d);
@@ -2070,7 +2542,16 @@ function pantallaCuentas(d) {
     "main",
     {},
     encabezado("Cuentas"),
-    h("div", { className: "tarjeta" }, h("p", { className: "etiqueta" }, "DINERO TOTAL"), h("p", { className: "total-cuentas" }, formatearMonto(calcularSaldo(d)))),
+    h("div", { className: "tarjeta" }, h("p", { className: "etiqueta" }, "DINERO TOTAL"), h("p", { className: "total-cuentas" }, formatearMonto(calcularSaldo(d))), calcularSaldoLibre(d) !== calcularSaldo(d) ? h("p", { className: "nota" }, `Cuenta para tu libre: ${formatearMonto(calcularSaldoLibre(d))}`) : null),
+    distribucionDinero(d).length ? h(
+      "div",
+      {},
+      h("h2", {}, "D\xF3nde est\xE1 tu dinero"),
+      dona(distribucionDinero(d).map((x) => ({ etiqueta: x.nombre, valor: x.valor, porcentaje: x.porcentaje, nota: x.cuentaParaLibre ? void 0 : "fuera de tu libre" })), "D\xF3nde est\xE1 tu dinero"),
+      h("h2", {}, "Por tipo de cuenta"),
+      barras(distribucionPorTipo(d).map((x) => ({ etiqueta: x.nombre, valor: x.valor, detalle: `${x.porcentaje} % de tu dinero${x.cuentaParaLibre ? "" : " \xB7 fuera de tu libre"}` }))),
+      h("h2", {}, "Tus cuentas")
+    ) : null,
     h(
       "ul",
       { className: "lista" },
@@ -2078,7 +2559,8 @@ function pantallaCuentas(d) {
         (c) => h(
           "li",
           {},
-          h("div", { className: "fila" }, h("strong", {}, c.nombre), h("span", {}, `${etiquetaCuenta(c)}${c.tipo !== "efectivo" && c.banco && c.banco !== c.nombre ? ` \xB7 ${c.banco}` : ""}`)),
+          ...c.imagen ? [h("img", { className: "miniatura", src: c.imagen, alt: "" })] : [],
+          h("div", { className: "fila" }, h("strong", {}, c.nombre), h("span", {}, `${etiquetaCuenta(c)}${c.tipo !== "efectivo" && c.banco && c.banco !== c.nombre ? ` \xB7 ${c.banco}` : ""}${cuentaCuentaParaLibre(c) ? "" : " \xB7 no cuenta en tu libre"}`)),
           h("span", { className: "monto-item" }, formatearMonto(saldos.get(c.id) ?? 0)),
           h("button", { type: "button", "aria-label": `Editar ${c.nombre}`, onclick: () => ir({ t: "cuenta", editarId: c.id }) }, "Editar")
         )
@@ -2108,7 +2590,10 @@ function formularioCuenta(o) {
   const banco = selectorBanco("\xBFDe cu\xE1l banco?", editar?.banco ?? o.inicial?.banco);
   const nombre = h("input", { type: "text", autocomplete: "off", value: editar?.nombre ?? (tipo === "efectivo" ? "Efectivo" : o.inicial?.banco ?? "") });
   const saldo = campoMonto(editar ? "" : "");
+  const incluir = h("input", { type: "checkbox", checked: editar ? cuentaCuentaParaLibre(editar) : true });
+  const pareja = h("input", { type: "checkbox", checked: editar?.ambito === "pareja" });
   const zonaBanco = h("div", {});
+  const foto = campoFoto("Foto de la cuenta (opcional)", editar?.imagen);
   const tipoBaldosas = baldosasElegir(
     [{ clave: "efectivo", texto: "Efectivo" }, { clave: "banco", texto: "Cuenta de banco" }],
     tipo,
@@ -2133,14 +2618,16 @@ function formularioCuenta(o) {
         try {
           const b = tipo === "banco" ? banco.valor() : void 0;
           let nuevo;
+          const id = editar?.id ?? nuevoId();
           if (editar) {
-            nuevo = editarCuenta(d, editar.id, { nombre: nombre.value, banco: b });
+            nuevo = editarCuenta(d, editar.id, { nombre: nombre.value, banco: b, incluirEnLibre: incluir.checked, ...d.config.usarPareja ? { ambito: pareja.checked ? "pareja" : "personal" } : {} });
           } else {
             const t = saldo.value.trim();
             const m = t === "" || /^0+(\.0*)?$/.test(t) ? 0 : parsearMonto(t);
             if (m === null) return void (err.textContent = "Escribe cu\xE1nto tienes ahora en esta cuenta, por ejemplo 5,000.");
-            nuevo = agregarCuenta(d, { id: nuevoId(), nombre: nombre.value, tipo, banco: b, saldoInicialCentavos: m });
+            nuevo = agregarCuenta(d, { id, nombre: nombre.value, tipo, banco: b, saldoInicialCentavos: m, incluirEnLibre: incluir.checked, ...d.config.usarPareja ? { ambito: pareja.checked ? "pareja" : "personal" } : {} });
           }
+          if (foto.valor() !== editar?.imagen) nuevo = editarCuenta(nuevo, id, { imagen: foto.valor() });
           if (await aplicar(nuevo)) o.alTerminar();
         } catch (ex) {
           err.textContent = mensajeError(ex);
@@ -2151,6 +2638,10 @@ function formularioCuenta(o) {
     zonaBanco,
     campo("Nombre de la cuenta", nombre, "Por ejemplo: Popular corriente."),
     editar ? h("p", { className: "nota" }, 'Para corregir cu\xE1nto dinero hay en la cuenta, usa "Ponerme al d\xEDa".') : campo("\xBFCu\xE1nto tienes ahora en esta cuenta?", conSigno(saldo), "Puedes dejarlo en 0."),
+    foto.el,
+    h("label", { className: "radio" }, incluir, "Contar este dinero en mi libre"),
+    d.config.usarPareja ? h("label", { className: "radio" }, pareja, "Es una cuenta de pareja") : null,
+    h("p", { className: "nota" }, "Quita la marca si es dinero que no piensas gastar, como unas inversiones."),
     err,
     h("button", { type: "submit", className: "primario" }, "Guardar"),
     h("button", { type: "button", onclick: o.alCancelar }, "Cancelar"),
@@ -2480,6 +2971,25 @@ function pantallaHoy(d) {
       )
     );
   }
+  for (const m of metasPorRecordar(d, hoy).slice(0, 2)) {
+    const p = progresoMeta(m);
+    partes.push(
+      h(
+        "div",
+        { className: "tarjeta meta", role: "note" },
+        m.imagen ? h("img", { className: "foto-meta", src: m.imagen, alt: `Foto de la meta ${m.nombre}` }) : null,
+        h("p", {}, h("strong", {}, m.nombre ?? "Tu meta")),
+        m.frase ? h("p", { className: "frase" }, `\u201C${m.frase}\u201D`) : null,
+        h("p", { className: "nota" }, `Llevas ${formatearMonto(m.ahorrado)} de ${formatearMonto(m.monto)} (${p.porcentaje} %).`),
+        h(
+          "div",
+          { className: "botones" },
+          h("button", { type: "button", className: "secundario", onclick: () => ir({ t: "metas" }) }, "Ver mi meta"),
+          h("button", { type: "button", onclick: async () => app.datos && await aplicar(marcarRecordatorioVisto(app.datos, m.id, hoy)) && ir({ t: "hoy" }) }, "Listo")
+        )
+      )
+    );
+  }
   if (r.fechaVencida) partes.push(pedirFechaNueva(d, hoy));
   if (d.pendientes.every((p) => p.pagadoEn)) partes.push(h("p", { className: "nota" }, "A\xFAn no incluye pagos pendientes."));
   const lejanos = prestamosFueraDelPeriodo(d.pendientes, d.config.fechaLimite);
@@ -2502,7 +3012,7 @@ function pantallaHoy(d) {
         h(
           "tbody",
           {},
-          fila("Dinero que tienes", r.saldo, ""),
+          fila("Dinero que cuenta para tu libre", r.saldo, ""),
           fila("Pagos pendientes", r.pendientes, "\u2212"),
           fila("Tarjeta por pagar", r.tarjetaPorPagar, "\u2212"),
           fila("Fiado por pagar", r.fiadoPorPagar, "\u2212"),
@@ -2513,14 +3023,23 @@ function pantallaHoy(d) {
       h("p", { className: "nota" }, r.dias !== null && r.guiaDiaria !== null ? `Gu\xEDa por d\xEDa = libre \xF7 ${r.dias} ${r.dias === 1 ? "d\xEDa" : "d\xEDas"}, redondeado hacia abajo.` : "Sin gu\xEDa por d\xEDa mientras el libre no sea positivo o la fecha no est\xE9 vigente.")
     )
   );
-  const saldos = calcularSaldosPorCuenta(d);
+  const dist = distribucionDinero(d);
+  const gastos = gastosPorCategoria(d, hoy.slice(0, 7));
   partes.push(
     h(
       "div",
       { className: "tarjeta" },
       h("p", { className: "etiqueta" }, "MI DINERO"),
       h("p", { className: "total-cuentas" }, formatearMonto(calcularSaldo(d))),
-      h("p", { className: "nota" }, d.cuentas.map((c) => `${c.nombre} ${formatearMonto(saldos.get(c.id) ?? 0)}`).join(" \xB7 ")),
+      r.saldoTotal !== r.saldo ? h("p", { className: "nota" }, `${formatearMonto(r.saldoTotal - r.saldo)} no cuenta para tu libre (inversiones u otras cuentas que apartaste).`) : null,
+      h("h2", {}, "D\xF3nde est\xE1 tu dinero"),
+      dist.length ? dona(dist.map((x) => ({ etiqueta: x.nombre, valor: x.valor, porcentaje: x.porcentaje, nota: x.cuentaParaLibre ? void 0 : "fuera de tu libre" })), "D\xF3nde est\xE1 tu dinero") : h("p", { className: "nota" }, "Todav\xEDa no hay dinero en tus cuentas."),
+      h("h2", {}, "En qu\xE9 se va este mes"),
+      d.config.usarPareja ? h("p", { className: "nota" }, (() => {
+        const a = gastosPorAmbito(d, hoy.slice(0, 7));
+        return `Personal ${formatearMonto(a.personal)} \xB7 De pareja ${formatearMonto(a.pareja)}`;
+      })()) : null,
+      gastos.items.length ? dona(gastos.items.map((x) => ({ etiqueta: x.categoria, valor: x.valor, porcentaje: x.porcentaje })), "En qu\xE9 se va este mes") : h("p", { className: "nota" }, "A\xFAn no hay gastos este mes."),
       h("button", { type: "button", className: "secundario", onclick: () => ir({ t: "cuentas" }) }, "Ver mis cuentas")
     )
   );
@@ -2530,7 +3049,6 @@ function pantallaHoy(d) {
     h(
       "div",
       { className: "fila-chips" },
-      h("button", { type: "button", onclick: () => ir({ t: "transferir" }) }, "Transferir"),
       h("button", { type: "button", onclick: () => ir({ t: "dia" }) }, "Ponerme al d\xEDa"),
       sinGastoHoy ? h("p", { className: "nota" }, "\u2713 Hoy marcado sin gastos.") : gastoHoy || rec ? null : h(
         "button",
@@ -2638,8 +3156,7 @@ function pantallaMovimiento(d, id, origen) {
 function pestanasDeEntrada(activa) {
   return segmentos([
     { texto: "Gasto", vista: { t: "gasto" }, activo: activa === "gasto" },
-    { texto: "Ingreso", vista: { t: "recibir" }, activo: activa === "recibir" },
-    { texto: "Transferir", vista: { t: "transferir" }, activo: activa === "transferir" }
+    { texto: "Ingreso", vista: { t: "recibir" }, activo: activa === "recibir" }
   ]);
 }
 var limpiarMonto = (t) => t.replace(/\.$/, "");
@@ -2650,13 +3167,24 @@ function pantallaGasto(d, editarId) {
   let monto = actual ? pesosATexto(actual.montoCentavos) : "";
   let categoria = actual ? actual.categoria : categoriaPorDefecto(d);
   let pago = actual ? actual.medio === "tarjeta" || actual.medio === "fiado" ? { tipo: actual.medio, referencia: actual.referencia } : { tipo: "cuenta", cuentaId: actual.cuentaId ?? pagoPorDefectoCuenta(d) } : pagoPorDefecto(d);
+  let subcategoria = actual?.subcategoria;
+  const usaPareja = !!d.config.usarPareja;
+  const cuentaDelPago = () => pago.tipo === "cuenta" ? pago.cuentaId : void 0;
+  let ambito = actual?.ambito ?? ambitoPorDefecto(d, { cuentaId: cuentaDelPago(), categoria });
+  let ambitoManual = !!actual?.ambito;
+  const sugerirAmbito = () => {
+    if (!ambitoManual) ambito = ambitoPorDefecto(D(), { cuentaId: cuentaDelPago(), categoria });
+  };
   const fecha2 = h("input", { type: "date", value: actual?.fecha ?? fechaLocal() });
   const err = h("p", { role: "alert", className: "error" });
   const zona = h("div", {});
-  const pintar3 = () => zona.replaceChildren(
+  const pintar3 = () => poner(
+    zona,
     campoToque("Monto", parsearMonto(limpiarMonto(monto)) ? formatearMonto(parsearMonto(limpiarMonto(monto))) : void 0, pedirMonto, { activo: !monto, vacio: "Escribir monto" }),
     campoToque("Categor\xEDa", categoria, pedirCategoria, { vacio: "Sin categor\xEDa (opcional)" }),
-    campoToque("Pagado con", textoDePago(D(), pago), pedirPago)
+    categoria ? campoToque("Subcategor\xEDa", subcategoria, pedirSubcategoria, { vacio: "Sin subcategor\xEDa (opcional)" }) : null,
+    campoToque("Pagado con", textoDePago(D(), pago), pedirPago),
+    usaPareja ? selectorAmbito() : null
   );
   function pedirMonto() {
     abrirTeclado({
@@ -2674,7 +3202,12 @@ function pantallaGasto(d, editarId) {
       titulo: "Categor\xEDa",
       opciones: [{ clave: "", texto: "Sin categor\xEDa" }, ...d.categorias.map((c) => ({ clave: c, texto: c }))],
       seleccionada: categoria ?? "",
-      alElegir: (c) => (categoria = c || void 0, pintar3()),
+      alElegir: (c) => {
+        if ((c || void 0) !== categoria) subcategoria = void 0;
+        categoria = c || void 0;
+        sugerirAmbito();
+        pintar3();
+      },
       agregar: {
         texto: "Nueva categor\xEDa",
         alPulsar: () => pedirTexto({
@@ -2694,6 +3227,46 @@ function pantallaGasto(d, editarId) {
       }
     });
   }
+  function pedirSubcategoria() {
+    const cat = categoria;
+    elegirOpcion({
+      titulo: `Subcategor\xEDa de ${cat}`,
+      opciones: [{ clave: "", texto: "Sin subcategor\xEDa" }, ...(D().subcategorias[cat] ?? []).map((x) => ({ clave: x, texto: x }))],
+      seleccionada: subcategoria ?? "",
+      alElegir: (c) => (subcategoria = c || void 0, pintar3()),
+      agregar: {
+        texto: "Nueva subcategor\xEDa",
+        alPulsar: () => pedirTexto({
+          titulo: `Nueva subcategor\xEDa de ${cat}`,
+          etiqueta: "Nombre",
+          boton: "Agregar",
+          alAceptar: (texto2) => {
+            try {
+              const nuevo = agregarSubcategoria(D(), cat, texto2);
+              subcategoria = nuevo.subcategorias[cat].at(-1);
+              void aplicar(nuevo).then(() => pintar3());
+            } catch (ex) {
+              return mensajeError(ex);
+            }
+          }
+        })
+      }
+    });
+  }
+  function selectorAmbito() {
+    return h(
+      "div",
+      { className: "campo" },
+      h("p", { className: "etiqueta" }, "\xBFDE QUI\xC9N ES ESTE GASTO?"),
+      h(
+        "div",
+        { className: "segmentos", role: "group", "aria-label": "\xBFDe qui\xE9n es este gasto?" },
+        ...["personal", "pareja"].map(
+          (a) => h("button", { type: "button", className: ambito === a ? "activo" : "", "aria-pressed": String(ambito === a), onclick: () => (ambito = a, ambitoManual = true, pintar3()) }, a === "personal" ? "Personal" : "De pareja")
+        )
+      )
+    );
+  }
   function pedirPago() {
     elegirOpcion({
       titulo: "Pagado con",
@@ -2702,11 +3275,12 @@ function pantallaGasto(d, editarId) {
       alElegir: (c) => {
         const o = opcionesDePago(D()).find((x) => x.clave === c);
         if (o) pago = o.pago;
+        sugerirAmbito();
         pintar3();
       },
       agregar: {
         texto: "Agregar forma de pago",
-        alPulsar: () => abrirAsistenteFormaPago({ alTerminar: (nueva) => (pago = nueva, pintar3()) })
+        alPulsar: () => abrirAsistenteFormaPago({ alTerminar: (nueva) => (pago = nueva, sugerirAmbito(), pintar3()) })
       }
     });
   }
@@ -2720,7 +3294,7 @@ function pantallaGasto(d, editarId) {
         if (!fecha2.value) return void (err.textContent = "Elige una fecha.");
         const forma = pago.tipo === "cuenta" ? { medio: "efectivo", cuentaId: pago.cuentaId, referencia: void 0 } : { medio: pago.tipo, cuentaId: void 0, referencia: pago.referencia };
         try {
-          const nuevo = actual ? editarGasto(D(), actual.id, { montoCentavos: m, fecha: fecha2.value, categoria, ...forma }) : agregarGasto(D(), { id: nuevoId(), montoCentavos: m, fecha: fecha2.value, categoria, ...forma });
+          const nuevo = actual ? editarGasto(D(), actual.id, { montoCentavos: m, fecha: fecha2.value, categoria, subcategoria: categoria ? subcategoria : void 0, ...usaPareja ? { ambito } : {}, ...forma }) : agregarGasto(D(), { id: nuevoId(), montoCentavos: m, fecha: fecha2.value, categoria, subcategoria: categoria ? subcategoria : void 0, ...usaPareja ? { ambito } : {}, ...forma });
           if (await aplicar(nuevo, actual ? "Gasto corregido." : "Gasto guardado.")) ir({ t: "hoy" });
         } catch (ex) {
           err.textContent = mensajeError(ex, "No se pudo guardar.");
@@ -2774,54 +3348,203 @@ function pantallaMas() {
     encabezado("M\xE1s"),
     filaMenu("Resumen", "Gastos por semana y mes, por categor\xEDa", { t: "resumen" }),
     filaMenu("Movimientos", "Todo lo que has registrado, mes por mes", { t: "movimientos" }),
+    filaMenu("Mis metas de ahorro", "Con foto, frase y recordatorios", { t: "metas" }),
     filaMenu("Mis ingresos", "Sueldo, trabajo propio y otras fuentes", { t: "ingresos" }),
     filaMenu("Categor\xEDas", "Agrega o cambia tus categor\xEDas de gasto", { t: "categorias" }),
     filaMenu("Respaldo y ajustes", "Respaldar, restaurar, exportar o borrar", { t: "ajustes" })
   );
 }
-var TEXTO_FRECUENCIA = { semanal: "cada semana", quincenal: "cada 15 d\xEDas", mensual: "cada mes", irregular: "sin fecha fija" };
+var TEXTO_FRECUENCIA = { semanal: "cada semana", quincenal: "cada quincena", mensual: "cada mes", irregular: "sin fecha fija" };
 var TIPOS_FUENTE2 = [
   { clave: "sueldo", texto: "Sueldo" },
   { clave: "propio", texto: "Trabajo propio" },
   { clave: "otro", texto: "Otro" }
 ];
-var FRECUENCIAS2 = [
-  { clave: "mensual", texto: "Cada mes" },
-  { clave: "quincenal", texto: "Cada 15 d\xEDas" },
-  { clave: "semanal", texto: "Cada semana" },
-  { clave: "irregular", texto: "Sin fecha fija" }
-];
 function resumenFuente(f, hoy) {
   const cobro = siguienteCobro(f, hoy);
-  return [f.montoCentavos ? formatearMonto(f.montoCentavos) : "Monto variable", TEXTO_FRECUENCIA[f.frecuencia], cobro ? `pr\xF3ximo cobro ${fechaLarga(cobro)}` : ""].filter(Boolean).join(" \xB7 ");
+  const monto = f.montosQuincena && f.montosQuincena[0] !== f.montosQuincena[1] ? `${formatearMonto(f.montosQuincena[0])} y ${formatearMonto(f.montosQuincena[1])} por quincena` : f.montoMensualCentavos ? `${formatearMonto(f.montoMensualCentavos)} al mes` : f.montoCentavos ? `${formatearMonto(f.montoCentavos)}${f.frecuencia === "semanal" ? " por semana" : ""}` : "Monto variable";
+  const bruto = f.brutoCentavos && f.descuentos ? `Bruto ${formatearMonto(f.brutoCentavos)}, descuentos ${formatearMonto(totalDescuentos(f.brutoCentavos, f.descuentos))}` : "";
+  return [monto, bruto, TEXTO_FRECUENCIA[f.frecuencia], cobro ? `pr\xF3ximo cobro ${fechaLarga(cobro)}` : ""].filter(Boolean).join(" \xB7 ");
 }
 function formularioFuente(o) {
   const { d, editar } = o;
   const err = h("p", { role: "alert", className: "error" });
   const nombre = h("input", { type: "text", autocomplete: "off", value: editar?.nombre ?? "" });
-  const monto = campoMonto(editar?.montoCentavos ? pesosATexto(editar.montoCentavos) : "");
-  const proximo = h("input", { type: "date", value: editar?.proximoCobro ?? "" });
-  const zonaFecha = h("div", {});
   const tipo = baldosasElegir(TIPOS_FUENTE2, editar?.tipo ?? "sueldo", (c) => {
     if (!nombre.value.trim() || TIPOS_FUENTE2.some((t) => t.texto === nombre.value)) nombre.value = TIPOS_FUENTE2.find((t) => t.clave === c)?.texto ?? "";
+    pintar3();
   }, "Tipo de ingreso");
-  const frecuencia = baldosasElegir(FRECUENCIAS2, editar?.frecuencia ?? "mensual", () => pintarFecha(), "\xBFCada cu\xE1nto cobras?");
-  const pintarFecha = () => zonaFecha.replaceChildren(...frecuencia.valor() === "irregular" ? [] : [campo("\xBFCu\xE1ndo cobras la pr\xF3xima vez?", proximo)]);
-  pintarFecha();
   if (!editar && !nombre.value) nombre.value = "Sueldo";
+  const fijo = baldosasElegir([{ clave: "si", texto: "S\xED, es fijo" }, { clave: "no", texto: "No, var\xEDa" }], !editar || editar.frecuencia !== "irregular" ? "si" : "no", () => pintar3(), "\xBFEs un ingreso fijo?");
+  const frecuencia = baldosasElegir(
+    [{ clave: "mensual", texto: "Cada mes" }, { clave: "quincenal", texto: "Cada quincena" }, { clave: "semanal", texto: "Cada semana" }],
+    editar && editar.frecuencia !== "irregular" ? editar.frecuencia : "mensual",
+    () => pintar3(),
+    "\xBFCada cu\xE1nto cobras?"
+  );
+  const distintas = !!editar?.montosQuincena && editar.montosQuincena[0] !== editar.montosQuincena[1];
+  const igual = baldosasElegir([{ clave: "igual", texto: "S\xED, lo mismo" }, { clave: "distinta", texto: "No, distinto" }], distintas ? "distinta" : "igual", () => pintar3(), "\xBFCobras lo mismo en cada quincena?");
+  const inicialMonto = editar?.montoMensualCentavos ?? editar?.montoCentavos;
+  const monto = campoMonto(inicialMonto ? pesosATexto(inicialMonto) : "");
+  const q1 = campoMonto(distintas && editar?.montosQuincena ? pesosATexto(editar.montosQuincena[0]) : "");
+  const q2 = campoMonto(distintas && editar?.montosQuincena ? pesosATexto(editar.montosQuincena[1]) : "");
+  const proximo = h("input", { type: "date", value: editar?.proximoCobro ?? "" });
+  const zona = h("div", {});
+  const conDescuentos = baldosasElegir([{ clave: "si", texto: "S\xED, me descuentan" }, { clave: "no", texto: "No" }], editar?.descuentos ? "si" : "no", () => pintar3(), "\xBFTe descuentan impuestos o aportes de la n\xF3mina?");
+  const bruto = campoMonto(editar?.brutoCentavos ? pesosATexto(editar.brutoCentavos) : "");
+  const resumen2 = h("p", { className: "tarjeta", "aria-live": "polite" });
+  const listaFilas = h("div", {});
+  const filas = [];
+  const guardados = new Map((editar?.descuentos ?? []).map((x) => [x.id, x]));
+  const nuevaFila = (id, nom, t, valorTexto, activo, esPrestamo, personalizado) => {
+    const fila = {
+      id,
+      tipo: t,
+      esPrestamo,
+      personalizado,
+      activo: h("input", { type: "checkbox", checked: activo, "aria-label": `Incluir ${nom}`, onchange: () => (actualizarResumen(), void 0) }),
+      nombre: h("input", { type: "text", value: nom, autocomplete: "off", "aria-label": "Nombre del descuento" }),
+      valor: h("input", { type: "text", inputMode: "decimal", value: valorTexto, autocomplete: "off", placeholder: "0" })
+    };
+    if (personalizado) {
+      fila.tipoSel = h("select", { "aria-label": "Tipo de descuento" });
+      fila.tipoSel.append(h("option", { value: "monto", selected: t === "monto" }, "Monto fijo (RD$)"), h("option", { value: "porcentaje", selected: t === "porcentaje" }, "Porcentaje del sueldo (%)"));
+      fila.tipoSel.addEventListener("change", () => (fila.tipo = fila.tipoSel.value, pintarFilas(), actualizarResumen()));
+    }
+    fila.valor.setAttribute("aria-label", `Valor de ${nom}`);
+    fila.valor.addEventListener("input", actualizarResumen);
+    fila.nombre.addEventListener("input", actualizarResumen);
+    filas.push(fila);
+  };
+  for (const base of DESCUENTOS_BASE) {
+    const g = guardados.get(base.clave);
+    const t = g?.tipo ?? base.tipo;
+    const v = g ? g.valor : base.valor;
+    nuevaFila(base.clave, g?.nombre ?? base.nombre, t, v ? t === "porcentaje" ? (v / 100).toFixed(2) : pesosATexto(v) : "", g ? true : !editar && (base.clave === "sfs" || base.clave === "afp"), !!base.esPrestamo, false);
+  }
+  for (const g of editar?.descuentos ?? []) {
+    if (DESCUENTOS_BASE.some((b) => b.clave === g.id)) continue;
+    nuevaFila(g.id, g.nombre, g.tipo, g.tipo === "porcentaje" ? (g.valor / 100).toFixed(2) : pesosATexto(g.valor), true, !!g.esPrestamo, true);
+  }
+  const leerDescuentos = () => {
+    const lista2 = [];
+    for (const f of filas) {
+      if (!f.activo.checked) continue;
+      const v = f.tipo === "porcentaje" ? parsearPorcentaje(f.valor.value) : parsearMonto(f.valor.value);
+      if (v === null || !f.nombre.value.trim()) return null;
+      lista2.push({ id: f.id, nombre: f.nombre.value.trim(), tipo: f.tipo, valor: v, ...f.esPrestamo ? { esPrestamo: true } : {} });
+    }
+    return lista2;
+  };
+  const netoActual = () => {
+    const b = parsearMonto(bruto.value);
+    const ds = leerDescuentos();
+    if (b === null || ds === null) return null;
+    return calcularNeto(b, ds);
+  };
+  function actualizarResumen() {
+    const b = parsearMonto(bruto.value);
+    const ds = leerDescuentos();
+    if (b === null) return void (resumen2.textContent = "Escribe tu sueldo bruto para ver cu\xE1nto te depositan.");
+    if (ds === null) return void (resumen2.textContent = "Revisa los descuentos marcados: cada uno necesita un valor.");
+    const t = totalDescuentos(b, ds);
+    resumen2.textContent = t > b ? "Los descuentos son m\xE1s que tu sueldo. Rev\xEDsalos." : `Descuentos: ${formatearMonto(t)}. Te depositan: ${formatearMonto(b - t)} al mes.`;
+  }
+  function pintarFilas() {
+    listaFilas.replaceChildren(
+      ...filas.map(
+        (f) => h(
+          "div",
+          { className: "tarjeta" },
+          h("label", { className: "radio" }, f.activo, f.nombre),
+          f.tipoSel ?? null,
+          h("div", { className: "monto" }, h("span", { "aria-hidden": "true" }, f.tipo === "porcentaje" ? "%" : "RD$"), f.valor),
+          f.esPrestamo ? h("p", { className: "nota" }, "Un pr\xE9stamo que te descuentan de la n\xF3mina. No lo agregues tambi\xE9n en Deudas como cuota: ya sale de tu sueldo antes de que te depositen.") : null
+        )
+      )
+    );
+  }
+  pintarFilas();
+  function pintar3() {
+    const hijos = [];
+    const esFijo = fijo.valor() !== "no";
+    const descuenta = esFijo && tipo.valor() === "sueldo" && conDescuentos.valor() === "si";
+    if (!esFijo) {
+      hijos.push(campo("\xBFCu\xE1nto recibes al mes, m\xE1s o menos? (opcional)", conSigno(monto), "Un promedio basta. No se suma a tu libre."));
+    } else {
+      if (tipo.valor() === "sueldo") {
+        hijos.push(h("p", { className: "etiqueta" }, "\xBFTE DESCUENTAN IMPUESTOS O APORTES DE LA N\xD3MINA?"), conDescuentos.el);
+      }
+      if (descuenta) {
+        hijos.push(
+          campo("Sueldo bruto al mes (antes de descuentos)", conSigno(bruto), "Lo que dice tu contrato o tu volante de pago."),
+          h("h2", {}, "Descuentos"),
+          h("p", { className: "nota" }, "Marca los que te hacen y ajusta el valor. Los porcentajes de seguro de salud (3.04 %) y pensi\xF3n (2.87 %) son los m\xE1s comunes, pero tu volante de pago manda. Si tu sueldo es alto, estos aportes tienen un tope: revisa tu volante. El ISR escr\xEDbelo tal como aparece ah\xED."),
+          listaFilas,
+          h("button", { type: "button", className: "secundario", onclick: () => (nuevaFila(nuevoId(), "", "monto", "", true, false, true), pintarFilas(), actualizarResumen()) }, "+ Agregar otro descuento"),
+          resumen2
+        );
+        actualizarResumen();
+      }
+      const f = frecuencia.valor();
+      hijos.push(h("p", { className: "etiqueta" }, "\xBFCADA CU\xC1NTO COBRAS?"), frecuencia.el);
+      if (f === "quincenal") {
+        hijos.push(h("p", { className: "etiqueta" }, "\xBFCOBRAS LO MISMO EN CADA QUINCENA?"), igual.el);
+        if (igual.valor() === "distinta") hijos.push(campo("Primera quincena (del 1 al 15)", conSigno(q1), "Lo que te depositan, ya con descuentos."), campo("Segunda quincena (del 16 al 30)", conSigno(q2)));
+        else if (!descuenta) hijos.push(campo("Monto que recibes al mes (total)", conSigno(monto), "Se divide en dos quincenas iguales."));
+        else hijos.push(h("p", { className: "nota" }, "Lo que te depositan al mes se divide en dos quincenas iguales."));
+      } else if (f === "semanal") {
+        hijos.push(campo("Monto que recibes cada semana", conSigno(monto)));
+      } else if (!descuenta) {
+        hijos.push(campo("Monto que recibes al mes", conSigno(monto)));
+      }
+      hijos.push(campo("\xBFCu\xE1ndo cobras la pr\xF3xima vez?", proximo));
+    }
+    zona.replaceChildren(...hijos);
+  }
+  pintar3();
+  const leer = (t) => t.trim() === "" ? void 0 : parsearMonto(t);
   return h(
     "form",
     {
       onsubmit: async (e) => {
         e.preventDefault();
-        const t = monto.value.trim();
-        const m = t === "" ? void 0 : parsearMonto(t);
-        if (m === null) return void (err.textContent = "El monto no es v\xE1lido.");
-        const fr = frecuencia.valor();
-        if (fr !== "irregular" && !proximo.value) return void (err.textContent = "Elige la fecha del pr\xF3ximo cobro.");
-        const datos = { nombre: nombre.value, tipo: tipo.valor(), montoCentavos: m, frecuencia: fr, proximoCobro: fr === "irregular" ? void 0 : proximo.value };
+        const esFijo = fijo.valor() !== "no";
+        const f = esFijo ? frecuencia.valor() : "irregular";
+        const descuenta = esFijo && tipo.valor() === "sueldo" && conDescuentos.valor() === "si";
+        let datos = { brutoCentavos: void 0, descuentos: void 0 };
+        let netoMensual;
+        if (descuenta) {
+          const b = parsearMonto(bruto.value);
+          if (b === null) return void (err.textContent = "Escribe tu sueldo bruto, por ejemplo 50,000.");
+          const ds = leerDescuentos();
+          if (ds === null) return void (err.textContent = "Revisa los descuentos marcados: cada uno necesita nombre y un valor v\xE1lido.");
+          datos = { brutoCentavos: b, descuentos: ds };
+          netoMensual = netoActual() ?? void 0;
+        }
+        if (!esFijo) {
+          const m = leer(monto.value);
+          if (m === null) return void (err.textContent = "El monto no es v\xE1lido.");
+          datos = { ...datos, frecuencia: "irregular", montoMensualCentavos: m, montoCentavos: void 0, montosQuincena: void 0, proximoCobro: void 0 };
+        } else {
+          if (!proximo.value) return void (err.textContent = "Elige la fecha del pr\xF3ximo cobro.");
+          if (f === "quincenal" && igual.valor() === "distinta") {
+            const a = leer(q1.value);
+            const b = leer(q2.value);
+            if (!a || !b) return void (err.textContent = "Escribe el monto de las dos quincenas.");
+            datos = { ...datos, frecuencia: f, montosQuincena: [a, b], montoMensualCentavos: a + b, montoCentavos: a };
+          } else {
+            const m = descuenta ? netoMensual : leer(monto.value);
+            if (m === null) return void (err.textContent = "El monto no es v\xE1lido.");
+            if (f === "quincenal") datos = { ...datos, frecuencia: f, montoMensualCentavos: m, montosQuincena: m === void 0 ? void 0 : repartirQuincena(m), montoCentavos: m === void 0 ? void 0 : repartirQuincena(m)[0] };
+            else if (f === "semanal") datos = { ...datos, frecuencia: f, montoCentavos: m, montoMensualCentavos: void 0, montosQuincena: void 0 };
+            else datos = { ...datos, frecuencia: f, montoMensualCentavos: m, montoCentavos: m, montosQuincena: void 0 };
+          }
+          datos.proximoCobro = proximo.value;
+        }
+        const base = { nombre: nombre.value, tipo: tipo.valor(), ...datos };
         try {
-          const nuevo = editar ? editarFuente(d, editar.id, datos) : agregarFuente(d, { id: nuevoId(), ...datos });
+          const nuevo = editar ? editarFuente(d, editar.id, base) : agregarFuente(d, { id: nuevoId(), frecuencia: "mensual", ...base });
           if (await aplicar(nuevo)) o.alTerminar();
         } catch (ex) {
           err.textContent = mensajeError(ex);
@@ -2831,10 +3554,10 @@ function formularioFuente(o) {
     h("p", { className: "etiqueta" }, "TIPO DE INGRESO"),
     tipo.el,
     campo("Nombre", nombre, "Por ejemplo: Sueldo Colmado, Ventas, Pensi\xF3n."),
-    campo("Monto usual (opcional)", conSigno(monto), "Sirve para rellenar el monto cuando recibas dinero. No se suma a tu libre."),
-    h("p", { className: "etiqueta" }, "CADA CU\xC1NTO COBRAS"),
-    frecuencia.el,
-    zonaFecha,
+    h("p", { className: "etiqueta" }, "\xBFES UN INGRESO FIJO?"),
+    fijo.el,
+    zona,
+    h("p", { className: "nota" }, "Los montos sirven para rellenar m\xE1s r\xE1pido cuando recibas dinero; no se suman a tu libre."),
     err,
     h("button", { type: "submit", className: "primario" }, "Guardar"),
     h("button", { type: "button", onclick: o.alCancelar }, "Cancelar"),
@@ -2894,42 +3617,66 @@ function pantallaCategorias(d) {
       err.textContent = mensajeError(ex);
     }
   };
+  const pedir2 = (titulo, etiqueta, valor, boton, f, msg) => pedirTexto({
+    titulo,
+    etiqueta,
+    valor,
+    boton,
+    alAceptar: (t) => {
+      try {
+        void aplicar(f(t), msg);
+      } catch (ex) {
+        return mensajeError(ex);
+      }
+    }
+  });
+  const tarjetaCategoria = (c) => {
+    const subs = d.subcategorias[c] ?? [];
+    return h(
+      "details",
+      { className: "tarjeta" },
+      h("summary", {}, `${c}${subs.length ? ` (${subs.length})` : ""}`),
+      h("p", { className: "etiqueta" }, "SUBCATEGOR\xCDAS"),
+      subs.length ? h(
+        "ul",
+        { className: "lista" },
+        ...subs.map(
+          (x) => h(
+            "li",
+            {},
+            h("span", {}, x),
+            h(
+              "div",
+              { className: "botones", style: "margin:0" },
+              h("button", { type: "button", "aria-label": `Cambiar el nombre de ${x}`, onclick: () => pedir2("Cambiar nombre", "Nuevo nombre", x, "Guardar", (t) => renombrarSubcategoria(d, c, x, t), "Subcategor\xEDa renombrada.") }, "Cambiar"),
+              h("button", { type: "button", className: "peligro", "aria-label": `Quitar ${x}`, onclick: () => void intentar(() => borrarSubcategoria(d, c, x), "Subcategor\xEDa quitada.") }, "Quitar")
+            )
+          )
+        )
+      ) : h("p", { className: "nota" }, "A\xFAn no tiene subcategor\xEDas. Son opcionales."),
+      h("button", { type: "button", className: "secundario", onclick: () => pedir2(`Nueva subcategor\xEDa de ${c}`, "Nombre", void 0, "Agregar", (t) => agregarSubcategoria(d, c, t), "Subcategor\xEDa agregada.") }, "+ Agregar subcategor\xEDa"),
+      d.config.usarPareja ? h(
+        "label",
+        { className: "radio" },
+        h("input", { type: "checkbox", checked: d.categoriasPareja.includes(c), onchange: (e) => void aplicar(marcarCategoriaPareja(d, c, e.target.checked), "Listo.") }),
+        "Por defecto, estos gastos son de pareja"
+      ) : null,
+      h(
+        "div",
+        { className: "botones" },
+        h("button", { type: "button", "aria-label": `Cambiar el nombre de ${c}`, onclick: () => pedir2("Cambiar nombre", "Nuevo nombre", c, "Guardar", (t) => renombrarCategoria(d, c, t), "Categor\xEDa renombrada.") }, "Cambiar nombre"),
+        h("button", { type: "button", className: "peligro", "aria-label": `Quitar ${c}`, onclick: () => void intentar(() => borrarCategoria(d, c), "Categor\xEDa quitada.") }, "Quitar categor\xEDa")
+      )
+    );
+  };
   return h(
     "main",
     {},
     encabezado("Categor\xEDas", { t: "mas" }),
-    h("p", { className: "nota" }, "Estas son las categor\xEDas que ves al registrar un gasto. Si cambias el nombre, tambi\xE9n se cambia en tus gastos anteriores."),
-    h(
-      "ul",
-      { className: "lista" },
-      ...d.categorias.map(
-        (c) => h(
-          "li",
-          {},
-          h("strong", {}, c),
-          h(
-            "div",
-            { className: "botones", style: "margin:0" },
-            h("button", { type: "button", "aria-label": `Cambiar el nombre de ${c}`, onclick: () => pedirTexto({ titulo: "Cambiar nombre", etiqueta: "Nuevo nombre", valor: c, alAceptar: (t) => {
-              try {
-                void aplicar(renombrarCategoria(d, c, t), "Categor\xEDa renombrada.");
-              } catch (ex) {
-                return mensajeError(ex);
-              }
-            } }) }, "Cambiar"),
-            h("button", { type: "button", className: "peligro", "aria-label": `Quitar ${c}`, onclick: () => void intentar(() => borrarCategoria(d, c), "Categor\xEDa quitada.") }, "Quitar")
-          )
-        )
-      )
-    ),
+    h("p", { className: "nota" }, "Estas son las categor\xEDas que ves al registrar un gasto. Toca una para ver o agregar sus subcategor\xEDas. Si cambias un nombre, tambi\xE9n se cambia en tus gastos anteriores."),
+    ...d.categorias.map(tarjetaCategoria),
     err,
-    h("button", { type: "button", className: "primario", onclick: () => pedirTexto({ titulo: "Nueva categor\xEDa", etiqueta: "Nombre", boton: "Agregar", alAceptar: (t) => {
-      try {
-        void aplicar(agregarCategoria(d, t), "Categor\xEDa agregada.");
-      } catch (ex) {
-        return mensajeError(ex);
-      }
-    } }) }, "+ Agregar categor\xEDa")
+    h("button", { type: "button", className: "primario", onclick: () => pedir2("Nueva categor\xEDa", "Nombre", void 0, "Agregar", (t) => agregarCategoria(d, t), "Categor\xEDa agregada.") }, "+ Agregar categor\xEDa")
   );
 }
 
@@ -2999,24 +3746,27 @@ function pantallaInicio() {
       "div",
       {},
       h("h2", {}, "Tus cuentas"),
-      listaQuitar(d.cuentas.map((c) => ({ titulo: c.nombre, lineas: [formatearMonto(saldos.get(c.id) ?? 0)], alQuitar: () => void quitar(() => borrarCuenta(d, c.id)) }))),
+      listaQuitar(
+        d.cuentas.map((c) => ({
+          titulo: c.nombre,
+          lineas: [`${etiquetaCuenta(c)}${c.banco && c.banco !== c.nombre ? ` \xB7 ${c.banco}` : ""}${cuentaCuentaParaLibre(c) ? "" : " \xB7 no cuenta en tu libre"}`, formatearMonto(saldos.get(c.id) ?? 0)],
+          alQuitar: () => void quitar(() => borrarCuenta(d, c.id))
+        }))
+      ),
       h("p", { className: "nota" }, `Dinero total: ${formatearMonto(calcularSaldo(d))}`),
       h("button", { type: "button", className: "primario", onclick: () => void irPaso(d, 2) }, "Siguiente")
-    ) : h("p", { className: "nota" }, "Necesitas al menos una cuenta. Si solo tienes efectivo, elige Efectivo (puedes poner 0).");
+    ) : h("p", { className: "nota" }, "Necesitas al menos una cuenta. Si solo tienes efectivo, agr\xE9galo y puedes poner 0.");
     return h(
       "main",
       {},
       progreso(1),
       h("h1", {}, "\xBFD\xF3nde tienes tu dinero?"),
-      h("p", {}, "Agrega tu efectivo y tus cuentas de banco. Toca una opci\xF3n, escribe cu\xE1nto tienes ahora y listo."),
+      h("p", {}, "Agrega cada lugar donde guardas dinero: primero eliges qu\xE9 tipo es (ahorros, inversiones, corriente\u2026), luego el banco y cu\xE1nto tienes."),
       tus,
-      h("h2", {}, tiene ? "Agregar otra cuenta" : "Elige una"),
       h(
-        "div",
-        { className: "baldosas" },
-        h("button", { type: "button", className: "baldosa", onclick: () => (sub = { k: "cuenta", tipo: "efectivo" }, render()) }, "Efectivo"),
-        ...BANCOS.map((b) => h("button", { type: "button", className: "baldosa", onclick: () => (sub = { k: "cuenta", tipo: "banco", banco: b }, render()) }, b)),
-        h("button", { type: "button", className: "baldosa mas", onclick: () => (sub = { k: "cuenta", tipo: "banco" }, render()) }, "+ Otro banco")
+        "button",
+        { type: "button", className: tiene ? "secundario" : "primario", onclick: () => abrirAsistenteFormaPago({ soloCuentas: true, alTerminar: () => render() }) },
+        tiene ? "+ Agregar otra cuenta" : "+ Agregar una cuenta"
       ),
       h("details", {}, h("summary", {}, "\xBFYa tienes un respaldo? Restaurarlo"), bloqueRestaurar(errRest), errRest)
     );
@@ -3080,6 +3830,62 @@ function pantallaInicio() {
     err,
     h("button", { type: "button", className: "primario", onclick: () => void terminar("hoy") }, "Empezar"),
     h("button", { type: "button", className: "secundario", onclick: () => void terminar("pendiente") }, "Empezar y agregar un pago pendiente")
+  );
+}
+
+// src/ui/metas.ts
+var TEXTO_RECORDATORIO = { diario: "Cada d\xEDa", semanal: "Cada semana", mensual: "Cada mes", nunca: "Sin recordatorio" };
+function barraMeta(a) {
+  const p = progresoMeta(a);
+  return h(
+    "div",
+    {},
+    h("div", { className: "progreso-barra", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(p.porcentaje), "aria-label": `Avance de ${a.nombre}` }, h("div", { style: `width:${p.porcentaje}%` })),
+    h("p", { className: "nota" }, p.lograda ? `\u2713 Meta lograda \xB7 ${formatearMonto(a.monto)}` : `${formatearMonto(a.ahorrado)} de ${formatearMonto(a.monto)} \xB7 ${p.porcentaje} % \xB7 faltan ${formatearMonto(p.falta)}`)
+  );
+}
+function aportar(d, a) {
+  abrirTeclado({
+    titulo: `Aportar a ${a.nombre}`,
+    valor: "",
+    alAceptar: async (texto2) => {
+      const m = parsearMonto(texto2);
+      if (m === null) return void mostrarAviso("Escribe un monto mayor que cero.", null);
+      try {
+        await aplicar(aportarMeta(d, a.id, m), `Apartaste ${formatearMonto(m)} para ${a.nombre}.`);
+      } catch (ex) {
+        mostrarAviso(mensajeError(ex), null);
+      }
+    }
+  });
+}
+function tarjetaMeta(d, a) {
+  const p = progresoMeta(a);
+  return h(
+    "div",
+    { className: "tarjeta meta" },
+    a.imagen ? h("img", { className: "foto-meta", src: a.imagen, alt: `Foto de la meta ${a.nombre}` }) : null,
+    h("h3", {}, a.nombre ?? "Meta"),
+    a.frase ? h("p", { className: "frase" }, `\u201C${a.frase}\u201D`) : null,
+    barraMeta(a),
+    h("p", { className: "nota" }, `Recordatorio: ${TEXTO_RECORDATORIO[a.recordatorio ?? "nunca"]}`),
+    h(
+      "div",
+      { className: "botones" },
+      p.lograda ? null : h("button", { type: "button", className: "primario", "aria-label": `Aportar a ${a.nombre}`, onclick: () => aportar(d, a) }, "Aportar"),
+      h("button", { type: "button", "aria-label": `Editar ${a.nombre}`, onclick: () => ir({ t: "apartado", editarId: a.id }) }, "Editar")
+    )
+  );
+}
+function pantallaMetas(d) {
+  const metas = d.apartados.filter((a) => a.tipo === "meta");
+  return h(
+    "main",
+    {},
+    encabezado("Mis metas de ahorro", { t: "mas" }),
+    h("p", { className: "nota" }, "Ponle nombre y foto a lo que quieres lograr. Cada aporte cuenta, por peque\xF1o que sea."),
+    ...metas.length ? metas.map((a) => tarjetaMeta(d, a)) : [h("p", { className: "nota" }, "Todav\xEDa no tienes metas. Crea la primera: un viaje, una casa, lo que te ilusione.")],
+    h("button", { type: "button", className: "primario", onclick: () => ir({ t: "apartado", nuevoTipo: "meta" }) }, "+ Nueva meta")
   );
 }
 
@@ -3228,18 +4034,52 @@ function pantallaPagos(d) {
   }
   partes.push(h("h2", {}, "Mis deudas"));
   if (!d.deudas.length) partes.push(h("p", { className: "nota" }, "No tienes deudas registradas."));
-  for (const u of d.deudas) {
-    const [tipoBanco, saldoTxt, cuotaTxt] = resumenDeuda(d, u);
+  else {
+    const rd = resumenDeudas(d, hoy);
+    const SIMBOLO = { alDia: "\u2713", porVencer: "\u26A0", vencida: "\u2717", sinCuota: "\u2013" };
+    const CLASE = { alDia: "ok", porVencer: "aviso", vencida: "mal", sinCuota: void 0 };
     partes.push(
       h(
         "div",
         { className: "tarjeta" },
-        h("div", { className: "fila" }, h("strong", {}, u.nombre), h("span", {}, tipoBanco), h("span", {}, saldoTxt), h("span", {}, cuotaTxt)),
+        h("p", { className: "etiqueta" }, "LO QUE DEBES (SEG\xDAN LO QUE ANOTASTE)"),
+        h("p", { className: "total-cuentas" }, formatearMonto(rd.total)),
+        h("p", { className: "nota" }, [rd.vencidas ? `${rd.vencidas} vencida${rd.vencidas === 1 ? "" : "s"}` : "", rd.porVencer ? `${rd.porVencer} por vencer` : "", rd.alDia ? `${rd.alDia} al d\xEDa` : "", rd.sinCuota ? `${rd.sinCuota} sin cuota` : ""].filter(Boolean).join(" \xB7 ")),
+        barras(
+          d.deudas.map((u) => {
+            const e = estadoDeuda(d, u, hoy);
+            return { etiqueta: u.nombre, valor: u.saldoCentavos, detalle: `${SIMBOLO[e.estado]} ${e.texto}`, estado: CLASE[e.estado] };
+          })
+        )
+      )
+    );
+  }
+  for (const u of d.deudas) {
+    const [tipoBanco, saldoTxt, cuotaTxt] = resumenDeuda(d, u);
+    const e = estadoDeuda(d, u, hoy);
+    partes.push(
+      h(
+        "div",
+        { className: "tarjeta" },
+        h("div", { className: "fila" }, h("strong", {}, u.nombre), h("span", {}, tipoBanco), h("span", {}, saldoTxt), h("span", {}, cuotaTxt), h("span", { className: `estado-texto ${e.estado === "alDia" ? "estado-ok" : e.estado === "porVencer" ? "estado-aviso" : e.estado === "vencida" ? "estado-mal" : ""}` }, `${e.estado === "alDia" ? "\u2713" : e.estado === "porVencer" ? "\u26A0" : e.estado === "vencida" ? "\u2717" : "\u2013"} ${e.texto}`)),
         h("div", { className: "botones" }, h("button", { type: "button", onclick: () => ir({ t: "deuda", editarId: u.id }) }, "Editar / actualizar saldo"))
       )
     );
   }
   partes.push(h("button", { type: "button", onclick: () => ir({ t: "deuda" }) }, "+ Agregar deuda"));
+  const deNomina = prestamosDeNomina(d.fuentes);
+  if (deNomina.length) {
+    partes.push(
+      h("p", { className: "etiqueta" }, "DESCONTADOS DE TU N\xD3MINA"),
+      ...deNomina.map(
+        (p) => h(
+          "div",
+          { className: "tarjeta" },
+          h("div", { className: "fila" }, h("strong", {}, p.nombre), h("span", {}, `Se descuenta de ${p.fuente}: ${formatearMonto(p.montoCentavos)} al mes`), h("span", {}, "No hace falta pagarlo aparte: ya sale de tu sueldo."))
+        )
+      )
+    );
+  }
   partes.push(h("h2", {}, "Tarjetas"));
   const tarjetas = d.creditos.filter((c) => c.tipo === "tarjeta");
   const sinAsignarT = calcularPorPagarDe(d.movimientos, "tarjeta", null);
@@ -3508,7 +4348,7 @@ function pantallaPagarCredito(d, tipo, referencia) {
   );
   return h("main", {}, encabezado(`Pagar ${c?.nombre ?? (tipo === "tarjeta" ? "tarjeta" : "fiado")}`, { t: "pagos" }), form);
 }
-function pantallaApartado(d, editarId) {
+function pantallaApartado(d, editarId, nuevoTipo) {
   const actual = editarId ? d.apartados.find((a) => a.id === editarId) : void 0;
   if (editarId && !actual) return pantallaPagos(d);
   const err = h("p", { role: "alert", className: "error" });
@@ -3518,7 +4358,17 @@ function pantallaApartado(d, editarId) {
     { valor: "meta", texto: "Meta de ahorro" },
     ...hayNegocio ? [] : [{ valor: "negocio", texto: "Dinero del negocio" }]
   ];
-  const tipo = seleccion(tipos, actual?.tipo ?? "anual");
+  const tipo = seleccion(tipos, actual?.tipo ?? nuevoTipo ?? "anual");
+  const alTerminar = () => (actual?.tipo ?? tipo.value) === "meta" ? { t: "metas" } : { t: "pagos" };
+  const foto = campoFoto("Foto de tu meta (opcional)", actual?.imagen);
+  const frase2 = h("input", { type: "text", autocomplete: "off", maxLength: 80, value: actual?.frase ?? "" });
+  let recordatorio2 = actual?.recordatorio ?? "semanal";
+  const frecuencia = baldosasElegir(
+    Object.keys(TEXTO_RECORDATORIO).map((k) => ({ clave: k, texto: TEXTO_RECORDATORIO[k] })),
+    recordatorio2,
+    (c) => recordatorio2 = c,
+    "\xBFCada cu\xE1nto quieres que te lo recuerde?"
+  );
   const nombre = h("input", { type: "text", autocomplete: "off", value: actual?.nombre ?? "" });
   const monto = campoMonto(actual ? pesosATexto(actual.monto) : "");
   const ahorrado = campoMonto(actual && actual.ahorrado ? pesosATexto(actual.ahorrado) : "");
@@ -3540,6 +4390,15 @@ function pantallaApartado(d, editarId) {
       campo("Aportes que faltan, contando este periodo", restantes, "Ejemplo: si lo pagas en 6 periodos, escribe 6.")
     );
     if (t === "anual") campos.append(campo("Fecha en que vence", vence));
+    if (t === "meta") {
+      campos.append(
+        foto.el,
+        campo("Tu frase (opcional)", frase2, "Algo que te motive. Ejemplo: Cada peso me acerca al viaje."),
+        h("p", { className: "etiqueta" }, "RECORDATORIO"),
+        frecuencia.el,
+        h("p", { className: "nota" }, "Te lo mostramos en Hoy cuando abres la app. No env\xEDa notificaciones con la app cerrada.")
+      );
+    }
   };
   tipo.addEventListener("change", pintar3);
   pintar3();
@@ -3563,17 +4422,18 @@ function pantallaApartado(d, editarId) {
           monto: m,
           ahorrado: ah,
           aportesRestantes: t === "negocio" ? void 0 : rest,
-          vence: t === "anual" ? vence.value : void 0
+          vence: t === "anual" ? vence.value : void 0,
+          ...t === "meta" ? { imagen: foto.valor(), frase: frase2.value.trim() || void 0, recordatorio: recordatorio2, ultimoRecordatorio: actual?.ultimoRecordatorio ?? fechaLocal() } : {}
         };
         try {
           const nuevo = actual ? editarApartado(d, actual.id, base) : agregarApartado(d, { id: nuevoId(), tipo: t, ...base });
-          if (await aplicar(nuevo, "Apartado guardado.")) ir({ t: "pagos" });
+          if (await aplicar(nuevo, t === "meta" ? "Meta guardada." : "Apartado guardado.")) ir(alTerminar());
         } catch (ex) {
           err.textContent = mensajeError(ex);
         }
       }
     },
-    actual ? h("p", { className: "nota" }, `Tipo: ${actual.tipo === "anual" ? "gasto anual" : actual.tipo === "meta" ? "meta" : "negocio"}`) : campo("Tipo de apartado", tipo),
+    actual ? h("p", { className: "nota" }, `Tipo: ${actual.tipo === "anual" ? "gasto anual" : actual.tipo === "meta" ? "meta" : "negocio"}`) : nuevoTipo ? null : campo("Tipo de apartado", tipo),
     campos,
     err,
     h("button", { type: "submit", className: "primario" }, "Guardar"),
@@ -3586,7 +4446,7 @@ function pantallaApartado(d, editarId) {
         onclick: async () => {
           if (!await confirmar("\xBFBorrar este apartado?", "Su dinero reservado pasa a tu libre.", "Borrar apartado")) return;
           try {
-            if (await aplicar(borrarApartado(d, actual.id), "Apartado borrado.")) ir({ t: "pagos" });
+            if (await aplicar(borrarApartado(d, actual.id), "Apartado borrado.")) ir(alTerminar());
           } catch (ex) {
             err.textContent = mensajeError(ex);
           }
@@ -3595,7 +4455,7 @@ function pantallaApartado(d, editarId) {
       "Borrar apartado"
     )
   );
-  return h("main", {}, encabezado(actual ? "Editar apartado" : "Apartado", { t: "pagos" }), form);
+  return h("main", {}, encabezado(actual ? actual.tipo === "meta" ? "Editar meta" : "Editar apartado" : nuevoTipo === "meta" ? "Nueva meta" : "Apartado", alTerminar()), form);
 }
 
 // src/ui/recibir.ts
@@ -3630,7 +4490,7 @@ function pantallaRecibir(d0) {
         TIPOS.find((t) => t.clave === tipo)?.texto,
         () => elegirOpcion({ titulo: "Tipo", opciones: TIPOS, seleccionada: tipo, alElegir: (c) => (tipo = c, fuenteId = void 0, pintar3()) })
       ),
-      tipo === "ingreso" && d.fuentes.length ? campoToque("Fuente", d.fuentes.find((f) => f.id === fuenteId)?.nombre, pedirFuente, { vacio: "Sin fuente (opcional)" }) : null,
+      tipo === "ingreso" ? campoToque("Fuente", D().fuentes.find((f) => f.id === fuenteId)?.nombre, pedirFuente, { vacio: "Sin fuente (opcional)" }) : null,
       campoToque(
         "Entra en",
         nombreCuenta(cuentaId),
@@ -3658,15 +4518,35 @@ function pantallaRecibir(d0) {
     abrirTeclado({ titulo: "Monto", valor: monto, alAceptar: (t) => (monto = t, pintar3()) });
   }
   function pedirFuente() {
+    const fuentes = D().fuentes;
     elegirOpcion({
       titulo: "Fuente de ingreso",
-      opciones: [{ clave: "", texto: "Sin fuente" }, ...d.fuentes.map((f) => ({ clave: f.id, texto: f.nombre, sub: f.montoCentavos ? formatearMonto(f.montoCentavos) : void 0 }))],
+      opciones: [{ clave: "", texto: "Sin fuente" }, ...fuentes.map((f) => ({ clave: f.id, texto: f.nombre, sub: f.montoMensualCentavos ? `${formatearMonto(f.montoMensualCentavos)} al mes` : f.montoCentavos ? formatearMonto(f.montoCentavos) : void 0 }))],
       seleccionada: fuenteId ?? "",
       alElegir: (c) => {
         fuenteId = c || void 0;
-        const f = d.fuentes.find((x) => x.id === fuenteId);
-        if (f?.montoCentavos && !monto) monto = pesosATexto(f.montoCentavos);
+        const f = fuentes.find((x) => x.id === fuenteId);
+        const m = f ? montoDelCobro(f, siguienteCobro(f, hoy) ?? hoy) : void 0;
+        if (m && !monto) monto = pesosATexto(m);
         pintar3();
+      },
+      agregar: {
+        texto: "Otro ingreso (escribir nombre)",
+        alPulsar: () => pedirTexto({
+          titulo: "Otro ingreso",
+          etiqueta: "\xBFC\xF3mo se llama? Por ejemplo: asesor\xEDa",
+          boton: "Agregar",
+          alAceptar: (t) => {
+            try {
+              const id = nuevoId();
+              const nuevo = agregarOtroIngreso(D(), id, t);
+              fuenteId = id;
+              void aplicar(nuevo).then(() => pintar3());
+            } catch (ex) {
+              return mensajeError(ex);
+            }
+          }
+        })
       }
     });
   }
@@ -3738,6 +4618,7 @@ function pantallaRecibir(d0) {
 // src/ui/resumen.ts
 var MESES2 = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 var modo = "semana";
+var filtro = "todos";
 function tabla(p, mes) {
   const titulo = mes ? `${MESES2[Number(p.clave.slice(5)) - 1]} ${p.clave.slice(0, 4)}` : `Semana del ${fechaLarga(p.clave)}`;
   const cats = Object.entries(p.gastos).sort((a, b) => b[1] - a[1]);
@@ -3748,6 +4629,7 @@ function tabla(p, mes) {
     h("th", { scope: "row" }, n, h("div", { className: "barra", "aria-hidden": "true" }, h("div", { style: `width:${Math.max(3, Math.round(v / mayor * 100))}%` }))),
     h("td", {}, formatearMonto(v))
   );
+  const filasSub = (c) => Object.entries(p.subgastos[c] ?? {}).sort((a, b) => b[1] - a[1]).map(([sub2, v]) => h("tr", { className: "sub" }, h("th", { scope: "row" }, `   \u21B3 ${sub2}`), h("td", {}, formatearMonto(v))));
   const fila = (n, v, fuerte = false) => h("tr", {}, h("th", { scope: "row" }, fuerte ? h("strong", {}, n) : n), h("td", {}, fuerte ? h("strong", {}, formatearMonto(v)) : formatearMonto(v)));
   return h(
     "table",
@@ -3756,7 +4638,7 @@ function tabla(p, mes) {
     h(
       "tbody",
       {},
-      ...cats.map(([c, v]) => filaCat(c, v)),
+      ...cats.flatMap(([c, v]) => [filaCat(c, v), ...filasSub(c)]),
       fila("Total de gastos", p.totalGastos, true),
       p.ingresos ? fila("Ingresos", p.ingresos) : null,
       p.reembolsos ? fila("Reembolsos (aparte)", p.reembolsos) : null
@@ -3764,7 +4646,7 @@ function tabla(p, mes) {
   );
 }
 function pantallaResumen(d, repintar) {
-  const r = resumen(d);
+  const r = resumen(d, filtro === "todos" ? void 0 : filtro);
   const lista2 = (modo === "semana" ? r.semanas : r.meses).slice(0, 8);
   const pestana = (m, t) => h("button", { type: "button", className: "chip" + (modo === m ? " activo" : ""), "aria-pressed": String(modo === m), onclick: () => (modo = m, repintar()) }, modo === m ? `\u2713 ${t}` : t);
   return h(
@@ -3772,6 +4654,13 @@ function pantallaResumen(d, repintar) {
     {},
     encabezado("Resumen", { t: "mas" }),
     h("div", { className: "opciones" }, pestana("semana", "Por semana"), pestana("mes", "Por mes")),
+    d.config.usarPareja ? h(
+      "div",
+      { className: "segmentos", role: "group", "aria-label": "Qu\xE9 gastos ver" },
+      ...["todos", "personal", "pareja"].map(
+        (f) => h("button", { type: "button", className: filtro === f ? "activo" : "", "aria-pressed": String(filtro === f), onclick: () => (filtro = f, repintar()) }, f === "todos" ? "Todos" : f === "personal" ? "Personal" : "De pareja")
+      )
+    ) : null,
     lista2.length ? h("div", {}, ...lista2.map((p) => tabla(p, modo === "mes"))) : h("p", { className: "nota" }, "Todav\xEDa no hay gastos que resumir."),
     h("p", { className: "nota" }, '"Sin clasificar" es la diferencia al ponerte al d\xEDa. Los pagos de tarjeta o fiado no se cuentan otra vez como gasto.')
   );
@@ -3783,8 +4672,7 @@ function pantallaTransferir(d) {
     return h(
       "main",
       {},
-      encabezado("Transferir", { t: "hoy" }),
-      pestanasDeEntrada("transferir"),
+      encabezado("Transferir", { t: "cuentas" }),
       h("p", { className: "tarjeta" }, "Para transferir necesitas al menos dos cuentas. Agrega otra forma de pago."),
       h("button", { type: "button", className: "primario", onclick: () => abrirAsistenteFormaPago({ soloCuentas: true, alTerminar: () => ir({ t: "transferir" }) }) }, "+ Agregar forma de pago")
     );
@@ -3814,7 +4702,7 @@ function pantallaTransferir(d) {
         const m = parsearMonto(limpiarMonto(monto));
         if (m === null) return void (err.textContent = "Escribe un monto mayor que cero.");
         try {
-          if (await aplicar(transferir(d, { id: nuevoId(), montoCentavos: m, fecha: fecha2.value, desdeId: desde, haciaId: hacia }), "Transferencia guardada.")) ir({ t: "hoy" });
+          if (await aplicar(transferir(d, { id: nuevoId(), montoCentavos: m, fecha: fecha2.value, desdeId: desde, haciaId: hacia }), "Transferencia guardada.")) ir({ t: "cuentas" });
         } catch (ex) {
           err.textContent = mensajeError(ex);
         }
@@ -3825,11 +4713,11 @@ function pantallaTransferir(d) {
     h("p", { className: "nota" }, "Mover dinero entre tus cuentas no cuenta como gasto ni como ingreso, y no cambia tu libre."),
     err,
     h("button", { type: "submit", className: "primario" }, "Guardar"),
-    h("button", { type: "button", onclick: () => ir({ t: "hoy" }) }, "Cancelar")
+    h("button", { type: "button", onclick: () => ir({ t: "cuentas" }) }, "Cancelar")
   );
   pintar3();
   alLlegar(pedirMonto);
-  return h("main", {}, encabezado("Transferir", { t: "hoy" }), pestanasDeEntrada("transferir"), form);
+  return h("main", {}, encabezado("Transferir", { t: "cuentas" }), form);
 }
 
 // src/app.ts
@@ -3838,6 +4726,7 @@ function seccionDe(v) {
   switch (v.t) {
     case "cuentas":
     case "cuenta":
+    case "transferir":
       return "cuentas";
     case "pagos":
     case "pendiente":
@@ -3848,6 +4737,7 @@ function seccionDe(v) {
     case "deuda":
       return "pagos";
     case "mas":
+    case "metas":
     case "resumen":
     case "ingresos":
     case "fuente":
@@ -3898,7 +4788,9 @@ function pantalla(v) {
     case "pagarCredito":
       return pantallaPagarCredito(d, v.tipo, v.referencia);
     case "apartado":
-      return pantallaApartado(d, v.editarId);
+      return pantallaApartado(d, v.editarId, v.nuevoTipo);
+    case "metas":
+      return pantallaMetas(d);
     case "deuda":
       return pantallaDeuda(d, v.editarId);
     case "mas":
