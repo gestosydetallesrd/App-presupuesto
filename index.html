@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#1f2128" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#fbf9f6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0E1B1E" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F6F8F5" media="(prefers-color-scheme: light)">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Finanzas">
@@ -13,17 +13,21 @@
   <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <title>Mis finanzas</title>
   <style>
-    /* Claro por defecto; oscuro cuando el teléfono usa modo oscuro. Coral como acento. */
+    /* Paleta propia, pensada para el dinero personal:
+       - Verde azulado (teal) como color principal: calma, confianza y crecimiento; baja la ansiedad que dan las finanzas.
+       - Fondos con un tinte verde suave en claro, y azul petróleo profundo en oscuro (estabilidad, seriedad sin frialdad).
+       - Ámbar para atención y déficit: avisa sin alarmar (el rojo se reserva para errores de un formulario y para borrar).
+       Ninguna señal depende solo del color: siempre hay un signo, un icono o un texto. */
     :root {
-      --fondo: #fbf9f6; --superficie: #f0ede8; --superficie2: #e4e0da; --texto: #1c1c1e; --suave: #565660;
-      --borde: #8a8a94; --acento: #b33020; --sobre-acento: #fff; --error: #b3261e; --ok: #1d6b34;
-      --sombra: 0 -8px 24px rgba(0,0,0,.18);
+      --fondo: #F6F8F5; --superficie: #EAF0EC; --superficie2: #D9E3DD; --texto: #14211F; --suave: #4A5A56;
+      --borde: #7A8B86; --acento: #0B6B63; --sobre-acento: #FFFFFF; --error: #B3261E; --atencion: #9A4A12; --ok: #1F6B3A;
+      --sombra: 0 -8px 24px rgba(10,30,28,.18);
     }
     @media (prefers-color-scheme: dark) {
       :root {
-        --fondo: #1f2128; --superficie: #292c36; --superficie2: #363a47; --texto: #f3f3f5; --suave: #b9bbc6;
-        --borde: #6b6f80; --acento: #ff7a6b; --sobre-acento: #1c1114; --error: #ff9b94; --ok: #7fd8a0;
-        --sombra: 0 -8px 24px rgba(0,0,0,.5);
+        --fondo: #0E1B1E; --superficie: #162A2E; --superficie2: #1F3A3F; --texto: #EAF4F1; --suave: #A9BDB8;
+        --borde: #5B7873; --acento: #4FD1C0; --sobre-acento: #062421; --error: #FFB4AB; --atencion: #F4B26B; --ok: #8FDDA8;
+        --sombra: 0 -8px 24px rgba(0,0,0,.55);
       }
     }
     * { box-sizing: border-box; }
@@ -68,13 +72,13 @@
 
     /* Tarjetas y textos */
     .tarjeta { background: var(--superficie); padding: 14px 16px; border-radius: 14px; margin: 12px 0; }
-    .alerta { background: var(--superficie); border-left: 6px solid var(--error); padding: 12px 16px; border-radius: 10px; font-weight: 600; }
+    .alerta { background: var(--superficie); border-left: 6px solid var(--atencion); padding: 12px 16px; border-radius: 10px; font-weight: 600; }
     .nota { color: var(--suave); margin: 8px 0; }
     .error { color: var(--error); font-weight: 600; min-height: 1.45em; margin: 8px 0 0; }
     .etiqueta { margin: 8px 0 0; font-weight: 700; letter-spacing: .03em; color: var(--suave); }
     .libre { font-size: 2.6rem; font-weight: 800; margin: 0; line-height: 1.1; }
     .libre.negativo::before { content: "⚠ "; }
-    .faltan { font-weight: 700; color: var(--error); margin: 4px 0; }
+    .faltan { font-weight: 700; color: var(--atencion); margin: 4px 0; }
     .guia { font-size: 1.25rem; font-weight: 600; margin: 4px 0 12px; }
     .proximo { font-weight: 600; margin: 8px 0; }
     details { margin: 12px 0; }

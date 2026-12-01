@@ -1,6 +1,6 @@
 // Service worker: guarda la app en el dispositivo para usarla sin conexión.
 // Solo atiende archivos del mismo origen; no hace ninguna otra llamada de red.
-const CACHE = 'finanzas-e57995548c23';
+const CACHE = 'finanzas-81843cda74df';
 const ARCHIVOS = ["./","index.html","app.js","manifest.webmanifest","icon-192.png","icon-512.png","icon-maskable-512.png","apple-touch-icon.png"];
 
 self.addEventListener('install', (e) => {
@@ -25,7 +25,8 @@ self.addEventListener('fetch', (e) => {
     caches.open(CACHE).then(async (cache) => {
       const clave = req.mode === 'navigate' ? new Request(new URL('index.html', self.registration.scope)) : req;
       const guardado = await cache.match(clave, { ignoreSearch: true });
-      const red = fetch(req)
+      // no-cache: siempre pregunta al servidor si hay versión nueva (si no cambió, es una respuesta mínima).
+      const red = fetch(req, { cache: 'no-cache' })
         .then((r) => {
           if (r.ok && r.type === 'basic') cache.put(clave, r.clone());
           return r;
