@@ -1104,6 +1104,62 @@ async function borrarTodo() {
   }
 }
 
+// src/cifrado.ts
+var ITER = 6e5;
+var ITER_MIN = 1e5;
+var ITER_MAX = 2e6;
+var MIN_CLAVE = 8;
+var MARCA = "finanzas-rd-prototipo";
+var aB64 = (b) => btoa(String.fromCharCode(...b));
+var deB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+var claveValida = (c) => c.length >= MIN_CLAVE;
+async function derivar(clave, sal, iter) {
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(clave), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({ name: "PBKDF2", salt: sal, iterations: iter, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+}
+async function cifrarTexto(texto2, clave) {
+  if (!claveValida(clave)) throw new Error(`La contrase\xF1a debe tener al menos ${MIN_CLAVE} caracteres.`);
+  const sal = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const k = await derivar(clave, sal, ITER);
+  const datos = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, k, new TextEncoder().encode(texto2)));
+  return JSON.stringify({ app: MARCA, cifrado: true, version: 1, kdf: "PBKDF2-SHA256", iter: ITER, sal: aB64(sal), iv: aB64(iv), datos: aB64(datos) });
+}
+function esSobreCifrado(texto2) {
+  try {
+    const o = JSON.parse(texto2);
+    return typeof o === "object" && o !== null && o.cifrado === true && o.app === MARCA && typeof o.datos === "string";
+  } catch {
+    return false;
+  }
+}
+async function descifrarTexto(sobre, clave) {
+  const malo = () => new Error("El archivo no es un respaldo cifrado v\xE1lido.");
+  let o;
+  try {
+    o = JSON.parse(sobre);
+  } catch {
+    throw malo();
+  }
+  if (!esSobreCifrado(sobre)) throw malo();
+  const { iter, sal, iv, datos } = o;
+  if (typeof iter !== "number" || !Number.isInteger(iter) || iter < ITER_MIN || iter > ITER_MAX) throw malo();
+  if (typeof sal !== "string" || typeof iv !== "string" || typeof datos !== "string") throw malo();
+  let s, v, d;
+  try {
+    [s, v, d] = [deB64(sal), deB64(iv), deB64(datos)];
+  } catch {
+    throw malo();
+  }
+  if (s.length !== 16 || v.length !== 12 || d.length < 16) throw malo();
+  try {
+    const k = await derivar(clave, s, iter);
+    return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: v }, k, d));
+  } catch {
+    throw new Error("Contrase\xF1a incorrecta o archivo da\xF1ado.");
+  }
+}
+
 // src/respaldo.ts
 var APP = "finanzas-rd-prototipo";
 var VERSION2 = 2;
@@ -1738,6 +1794,37 @@ function metasPorRecordar(d, hoy) {
   });
 }
 
+// src/pin.ts
+var ITER2 = 2e5;
+var aB642 = (b) => btoa(String.fromCharCode(...b));
+var deB642 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+var pinValido = (pin) => /^\d{4,6}$/.test(pin);
+async function huella(pin, sal, iter) {
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: sal, iterations: iter, hash: "SHA-256" }, base, 256);
+  return aB642(new Uint8Array(bits));
+}
+async function crearPin(pin) {
+  if (!pinValido(pin)) throw new Error("El PIN debe tener de 4 a 6 n\xFAmeros.");
+  const sal = crypto.getRandomValues(new Uint8Array(16));
+  return { sal: aB642(sal), hash: await huella(pin, sal, ITER2), iter: ITER2 };
+}
+async function verificarPin(pin, r) {
+  if (!pinValido(pin)) return false;
+  try {
+    const h2 = await huella(pin, deB642(r.sal), r.iter);
+    let dif = h2.length ^ r.hash.length;
+    for (let i = 0; i < h2.length; i++) dif |= h2.charCodeAt(i) ^ (r.hash.charCodeAt(i) || 0);
+    return dif === 0;
+  } catch {
+    return false;
+  }
+}
+function esperaTrasFallos(fallos) {
+  if (fallos < 5) return 0;
+  return Math.min(3e4 * 2 ** (fallos - 5), 15 * 6e4);
+}
+
 // src/ui/base.ts
 var app = { datos: null, vista: { t: "hoy" }, aviso: null };
 var pintar = () => {
@@ -2102,6 +2189,179 @@ function aplicarTamanoLetra(clave, guardar2 = false) {
   }
 }
 
+// src/ui/seguridad.ts
+var K_PIN = "pinRegistro";
+var K_FALLOS = "pinFallos";
+var K_ULTIMO = "pinUltimoFallo";
+var leer = (k) => {
+  try {
+    return localStorage.getItem(k);
+  } catch {
+    return null;
+  }
+};
+var escribir = (k, v) => {
+  try {
+    if (v === null) localStorage.removeItem(k);
+    else localStorage.setItem(k, v);
+  } catch {
+  }
+};
+function leerPin() {
+  const t = leer(K_PIN);
+  if (!t) return null;
+  try {
+    const r = JSON.parse(t);
+    return typeof r.sal === "string" && typeof r.hash === "string" && typeof r.iter === "number" ? r : null;
+  } catch {
+    return null;
+  }
+}
+var hayPin = () => leerPin() !== null;
+var estado = { bloqueada: hayPin() };
+var SEGUNDOS_PARA_BLOQUEAR = 60;
+function campoPin(etiqueta) {
+  return h("input", { type: "password", inputMode: "numeric", autocomplete: "off", maxLength: 6, "aria-label": etiqueta });
+}
+function pantallaBloqueo(alAbrir) {
+  const pin = campoPin("PIN");
+  const err = h("p", { role: "alert", className: "error" });
+  const boton = h("button", { type: "submit", className: "primario" }, "Abrir");
+  const intentar = async (e) => {
+    e.preventDefault();
+    const fallos = Number(leer(K_FALLOS) ?? 0);
+    const espera = esperaTrasFallos(fallos) - (Date.now() - Number(leer(K_ULTIMO) ?? 0));
+    if (espera > 0) return void (err.textContent = `Espera ${Math.ceil(espera / 1e3)} segundos antes de intentar de nuevo.`);
+    const r = leerPin();
+    if (r && await verificarPin(pin.value, r)) {
+      escribir(K_FALLOS, null);
+      escribir(K_ULTIMO, null);
+      estado.bloqueada = false;
+      return alAbrir();
+    }
+    escribir(K_FALLOS, String(fallos + 1));
+    escribir(K_ULTIMO, String(Date.now()));
+    pin.value = "";
+    const sig = esperaTrasFallos(fallos + 1);
+    err.textContent = sig > 0 ? `PIN incorrecto. Espera ${Math.ceil(sig / 1e3)} segundos.` : "PIN incorrecto.";
+  };
+  return h(
+    "main",
+    {},
+    h("h1", {}, "Mis finanzas"),
+    h("p", { className: "nota" }, "Escribe tu PIN para abrir."),
+    h("form", { onsubmit: intentar }, campo("PIN", pin), err, boton),
+    h(
+      "details",
+      {},
+      h("summary", {}, "Olvid\xE9 mi PIN"),
+      h("p", {}, "El PIN no se puede recuperar. La \xFAnica salida es borrar los datos de este tel\xE9fono y restaurar un respaldo (si lo tienes)."),
+      h(
+        "button",
+        {
+          type: "button",
+          className: "peligro",
+          onclick: async () => {
+            if (!await confirmar("\xBFBorrar todo y quitar el PIN?", "Se eliminan todos los datos de este tel\xE9fono. Solo podr\xE1s recuperarlos con un respaldo.", "Borrar todo")) return;
+            try {
+              await borrarTodo();
+              for (const k of [K_PIN, K_FALLOS, K_ULTIMO]) escribir(k, null);
+              estado.bloqueada = false;
+              app.datos = null;
+              render();
+            } catch (ex) {
+              err.textContent = mensajeError(ex, "No se pudo borrar.");
+            }
+          }
+        },
+        "Borrar todo y quitar el PIN"
+      )
+    )
+  );
+}
+function hojaCrearPin(alTerminar) {
+  const a = campoPin("PIN nuevo");
+  const b = campoPin("Repite el PIN");
+  const err = h("p", { role: "alert", className: "error" });
+  let hoja;
+  const form = h(
+    "form",
+    {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        if (!pinValido(a.value)) return void (err.textContent = "El PIN debe tener de 4 a 6 n\xFAmeros.");
+        if (a.value !== b.value) return void (err.textContent = "Los dos PIN no coinciden.");
+        try {
+          escribir(K_PIN, JSON.stringify(await crearPin(a.value)));
+          escribir(K_FALLOS, null);
+          hoja.cerrar();
+          mostrarAviso("PIN activado. Se pedir\xE1 al abrir la app.", null);
+          alTerminar();
+        } catch (ex) {
+          err.textContent = mensajeError(ex);
+        }
+      }
+    },
+    campo("PIN nuevo (4 a 6 n\xFAmeros)", a),
+    campo("Repite el PIN", b),
+    h("p", { className: "nota" }, "El PIN evita que otra persona abra la app en tu tel\xE9fono. No cifra los datos guardados: usa tambi\xE9n el bloqueo del tel\xE9fono."),
+    err,
+    h("button", { type: "submit", className: "primario" }, "Activar PIN")
+  );
+  hoja = abrirHoja("Crear PIN", form);
+}
+function hojaQuitarPin(alTerminar) {
+  const a = campoPin("PIN actual");
+  const err = h("p", { role: "alert", className: "error" });
+  let hoja;
+  const form = h(
+    "form",
+    {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        const r = leerPin();
+        if (!r || !await verificarPin(a.value, r)) return void (err.textContent = "PIN incorrecto.");
+        escribir(K_PIN, null);
+        escribir(K_FALLOS, null);
+        hoja.cerrar();
+        mostrarAviso("PIN quitado.", null);
+        alTerminar();
+      }
+    },
+    campo("PIN actual", a),
+    err,
+    h("button", { type: "submit", className: "primario" }, "Quitar PIN")
+  );
+  hoja = abrirHoja("Quitar PIN", form);
+}
+function hojaClave(o) {
+  const a = h("input", { type: "password", autocomplete: "off", "aria-label": "Contrase\xF1a" });
+  const b = h("input", { type: "password", autocomplete: "off", "aria-label": "Repite la contrase\xF1a" });
+  const err = h("p", { role: "alert", className: "error" });
+  let hoja;
+  const form = h(
+    "form",
+    {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        if (o.confirmar) {
+          if (a.value.length < 8) return void (err.textContent = "La contrase\xF1a debe tener al menos 8 caracteres.");
+          if (a.value !== b.value) return void (err.textContent = "Las dos contrase\xF1as no coinciden.");
+        }
+        const r = await o.alAceptar(a.value);
+        if (r) err.textContent = r;
+        else hoja.cerrar();
+      }
+    },
+    campo("Contrase\xF1a", a),
+    o.confirmar ? campo("Repite la contrase\xF1a", b) : null,
+    o.confirmar ? h("p", { className: "nota" }, "Si la olvidas, nadie podr\xE1 abrir este respaldo. An\xF3tala en un lugar seguro.") : null,
+    err,
+    h("button", { type: "submit", className: "primario" }, o.boton)
+  );
+  hoja = abrirHoja(o.titulo, form);
+}
+
 // src/ui/ajustes.ts
 var MAX_BYTES = 5 * 1024 * 1024;
 var esInstalada = () => window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
@@ -2116,6 +2376,33 @@ function descargar(nombre, contenido, tipo) {
 function revisarRespaldo(texto2, zona, err, alCancelar) {
   err.textContent = "";
   zona.replaceChildren();
+  if (esSobreCifrado(texto2)) {
+    zona.append(
+      h(
+        "div",
+        { className: "tarjeta" },
+        h("p", {}, "Este respaldo est\xE1 cifrado. Escribe la contrase\xF1a con la que lo guardaste."),
+        h("button", {
+          type: "button",
+          className: "primario",
+          onclick: () => hojaClave({
+            titulo: "Contrase\xF1a del respaldo",
+            boton: "Descifrar",
+            confirmar: false,
+            alAceptar: async (clave) => {
+              try {
+                revisarRespaldo(await descifrarTexto(texto2, clave), zona, err, alCancelar);
+              } catch (ex) {
+                return mensajeError(ex);
+              }
+            }
+          })
+        }, "Escribir contrase\xF1a"),
+        h("button", { type: "button", onclick: () => (zona.replaceChildren(), alCancelar()) }, "Cancelar")
+      )
+    );
+    return;
+  }
   if (texto2.length > MAX_BYTES) return void (err.textContent = "El texto es demasiado grande para ser un respaldo.");
   const r = leerRespaldo(texto2);
   if (!r.ok) return void (err.textContent = `No se restaur\xF3 nada. ${r.error}`);
@@ -2176,15 +2463,16 @@ function pantallaAjustes(d) {
     return nuevo;
   };
   const contenido = (datos) => serializarRespaldo(datos, (/* @__PURE__ */ new Date()).toISOString());
-  const guardarConHoja = async () => {
+  const guardarConHoja = async (clave) => {
     err.textContent = "";
     const datos = { ...d, config: { ...d.config, ultimoRespaldo: hoy } };
-    const archivo = new File([contenido(datos)], `finanzas-respaldo-${hoy}.json`, { type: "application/json" });
+    const texto2 = clave ? await cifrarTexto(contenido(datos), clave) : contenido(datos);
+    const archivo = new File([texto2], `finanzas-respaldo${clave ? "-cifrado" : ""}-${hoy}.json`, { type: "application/json" });
     try {
       if (navigator.canShare?.({ files: [archivo] })) {
         await navigator.share({ files: [archivo], title: "Respaldo de Mis finanzas" });
       } else if (!esInstalada()) {
-        descargar(archivo.name, contenido(datos), "application/json");
+        descargar(archivo.name, texto2, "application/json");
       } else {
         return void (err.textContent = 'Este tel\xE9fono no permite compartir archivos desde aqu\xED. Usa "Copiar como texto".');
       }
@@ -2193,7 +2481,7 @@ function pantallaAjustes(d) {
       return void (err.textContent = 'No se pudo guardar el archivo. Prueba con "Copiar como texto".');
     }
     await marcarRespaldo();
-    msg.textContent = "Respaldo listo. Gu\xE1rdalo en un lugar privado: el archivo no est\xE1 cifrado.";
+    msg.textContent = clave ? "Respaldo cifrado listo. Sin la contrase\xF1a no se puede abrir: no la pierdas." : "Respaldo listo. Gu\xE1rdalo en un lugar privado: el archivo no est\xE1 cifrado.";
   };
   const copiarTexto = async () => {
     err.textContent = "";
@@ -2236,11 +2524,30 @@ function pantallaAjustes(d) {
     ),
     h("h2", {}, "Respaldo"),
     h("p", { className: "nota" }, ultimo ? `\xDAltimo respaldo: ${fechaLarga(ultimo)}.` : "Todav\xEDa no has hecho ning\xFAn respaldo."),
-    h("button", { type: "button", className: "primario", onclick: () => void guardarConHoja() }, "Guardar respaldo"),
-    h("button", { type: "button", onclick: () => void copiarTexto() }, "Copiar como texto"),
+    h("button", {
+      type: "button",
+      className: "primario",
+      onclick: () => hojaClave({
+        titulo: "Respaldo cifrado",
+        boton: "Cifrar y guardar",
+        confirmar: true,
+        alAceptar: async (clave) => {
+          try {
+            await guardarConHoja(clave);
+          } catch (ex) {
+            return mensajeError(ex);
+          }
+        }
+      })
+    }, "Guardar respaldo cifrado (recomendado)"),
+    h("button", { type: "button", onclick: () => void guardarConHoja() }, "Guardar respaldo sin cifrar"),
+    h("button", { type: "button", onclick: () => void copiarTexto() }, "Copiar como texto (sin cifrar)"),
     h("p", { className: "nota" }, '"Guardar respaldo" abre las opciones del tel\xE9fono (Archivos, iCloud, correo\u2026). "Copiar como texto" sirve si lo anterior falla: p\xE9galo en Notas.'),
     h("h2", {}, "Restaurar"),
     restaurar,
+    h("h2", {}, "Seguridad"),
+    h("p", { className: "nota" }, hayPin() ? "El PIN est\xE1 activo: se pide al abrir la app y al volver tras un minuto fuera." : "Pon un PIN para que nadie m\xE1s abra la app en tu tel\xE9fono. No cifra los datos guardados."),
+    hayPin() ? h("div", { className: "botones" }, h("button", { type: "button", onclick: () => hojaCrearPin(render) }, "Cambiar PIN"), h("button", { type: "button", onclick: () => hojaQuitarPin(render) }, "Quitar PIN")) : h("button", { type: "button", className: "primario", onclick: () => hojaCrearPin(render) }, "Activar PIN"),
     h("h2", {}, "Pareja"),
     h("p", { className: "nota" }, "Si compartes gastos con tu pareja, puedes marcar cada gasto como personal o de pareja y ver los totales por separado. Todo se queda en este tel\xE9fono: cada persona usa su propia app."),
     h(
@@ -3503,7 +3810,7 @@ function formularioFuente(o) {
     zona.replaceChildren(...hijos);
   }
   pintar3();
-  const leer = (t) => t.trim() === "" ? void 0 : parsearMonto(t);
+  const leer2 = (t) => t.trim() === "" ? void 0 : parsearMonto(t);
   return h(
     "form",
     {
@@ -3523,18 +3830,18 @@ function formularioFuente(o) {
           netoMensual = netoActual() ?? void 0;
         }
         if (!esFijo) {
-          const m = leer(monto.value);
+          const m = leer2(monto.value);
           if (m === null) return void (err.textContent = "El monto no es v\xE1lido.");
           datos = { ...datos, frecuencia: "irregular", montoMensualCentavos: m, montoCentavos: void 0, montosQuincena: void 0, proximoCobro: void 0 };
         } else {
           if (!proximo.value) return void (err.textContent = "Elige la fecha del pr\xF3ximo cobro.");
           if (f === "quincenal" && igual.valor() === "distinta") {
-            const a = leer(q1.value);
-            const b = leer(q2.value);
+            const a = leer2(q1.value);
+            const b = leer2(q2.value);
             if (!a || !b) return void (err.textContent = "Escribe el monto de las dos quincenas.");
             datos = { ...datos, frecuencia: f, montosQuincena: [a, b], montoMensualCentavos: a + b, montoCentavos: a };
           } else {
-            const m = descuenta ? netoMensual : leer(monto.value);
+            const m = descuenta ? netoMensual : leer2(monto.value);
             if (m === null) return void (err.textContent = "El monto no es v\xE1lido.");
             if (f === "quincenal") datos = { ...datos, frecuencia: f, montoMensualCentavos: m, montosQuincena: m === void 0 ? void 0 : repartirQuincena(m), montoCentavos: m === void 0 ? void 0 : repartirQuincena(m)[0] };
             else if (f === "semanal") datos = { ...datos, frecuencia: f, montoCentavos: m, montoMensualCentavos: void 0, montosQuincena: void 0 };
@@ -4810,6 +5117,12 @@ function pantalla(v) {
   }
 }
 function pintar2() {
+  if (estado.bloqueada && hayPin()) {
+    document.querySelectorAll(".fondo-hoja").forEach((e) => e.remove());
+    document.body.style.overflow = "";
+    raiz.replaceChildren(pantallaBloqueo(render));
+    return;
+  }
   const d = app.datos;
   if (!d || d.config.inicioCompleto === false) {
     raiz.replaceChildren(pantallaInicio());
@@ -4852,4 +5165,12 @@ async function iniciar() {
   }
   render();
 }
+var salioEn = 0;
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") salioEn = Date.now();
+  else if (hayPin() && salioEn && Date.now() - salioEn > SEGUNDOS_PARA_BLOQUEAR * 1e3) {
+    estado.bloqueada = true;
+    render();
+  }
+});
 void iniciar();

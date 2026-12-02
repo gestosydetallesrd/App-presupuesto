@@ -1,6 +1,6 @@
 // Service worker: guarda la app en el dispositivo para usarla sin conexión.
 // Solo atiende archivos del mismo origen; no hace ninguna otra llamada de red.
-const CACHE = 'finanzas-8e4f6f024773';
+const CACHE = 'finanzas-36f2b8c62512';
 const ARCHIVOS = ["./","index.html","app.js","manifest.webmanifest","icon-192.png","icon-512.png","icon-maskable-512.png","apple-touch-icon.png"];
 
 self.addEventListener('install', (e) => {
